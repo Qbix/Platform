@@ -416,7 +416,7 @@ Utils.queryExternal = function(handler, data, url, headers, callback) {
 		servers = url + tail;
 	}
 
-	var p = Utils.post(servers, data, query, null, headers)
+	var p = Utils.post(servers, Q.extend({}, data, query), null, headers)
 	.then(function(res) {
 		var d;
 		try { d = JSON.parse(res); } catch(e) { throw e; }
