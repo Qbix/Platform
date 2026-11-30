@@ -1105,7 +1105,7 @@ class Q
 		return $result;
 	}
 
-/**
+	/**
 	 * Fires a particular event.
 	 * Might result in several handlers being called.
 	 * @method event
@@ -1335,15 +1335,17 @@ class Q
 					// No PHP file — fall through to .safe
 				}
 				if (!function_exists($function_name)) {
-					// SafeScript fallback: same path convention, .safe extension
 					$safeFilename = 'handlers'.DS.implode(DS, $eventName_parts).'.safe';
 					$safePath = self::realPath($safeFilename);
 					if ($safePath) {
 						$result = Q_SafeScript::runFile($safePath, $params, array(), 'handler');
 						return $result;
 					}
-					require_once(Q_CLASSES_DIR.DS.'Q'.DS.'Exception'.DS.'MissingFunction.php');
-					throw new Q_Exception_MissingFunction(@compact('function_name'));
+					require_once(Q_CLASSES_DIR.DS.'Q'.DS.'Exception'.DS.'MissingFile.php');
+					throw new Q_Exception_MissingFile(array(
+						'filename' => $filename,
+						'include_path' => get_include_path()
+					));
 				}
 			}
 		} else {
