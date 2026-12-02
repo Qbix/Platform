@@ -927,9 +927,7 @@ Q.Tool.define("Q/columns", function(options) {
 		var expandTop = index > 0 && Q.info.isMobile && state.expandOnMobile && state.expandOnMobile.top;
 		var expandBottom = index > 0 && Q.info.isMobile && state.expandOnMobile && state.expandOnMobile.bottom;
 		if (state.max === 0 && (expandTop || expandBottom)) {
-			var $parents = $(tool.element).parents();
-			$parents.removeClass('Q_columns_containsExpanded');
-			$parents.siblings().removeClass('Q_columns_siblingContainsExpanded');
+			clearExpandedClasses(tool);
 		}
 		
 		_updateThemeColor(index, index-1, duration);
@@ -1108,6 +1106,13 @@ Q.Tool.define("Q/columns", function(options) {
 				$(this).removeClass('Q_columns_opening')
 					.removeClass('Q_columns_opened');
 			});
+			// open() puts these on ancestors/siblings outside the tool;
+			// close() clears them only when max===0. SPA navigations
+			// (Q.handle / loadUrl) tear the tool down without that path,
+			// so clear here or leftover classes corrupt the next page.
+			clearExpandedClasses(this);
+			document.documentElement.removeAttribute('data-q-columns-depth');
+			$('html').removeClass('Q_overflowHidden');
 		}
 	}
 }
@@ -1245,6 +1250,17 @@ function prepareColumns(tool) {
 			}
 		});
 	}
+}
+
+/**
+ * Undo expandOnMobile side-effects that open() applied to ancestors
+ * and their siblings (outside the tool element).
+ * @param {Q.Tool} tool
+ */
+function clearExpandedClasses(tool) {
+	var $parents = $(tool.element).parents();
+	$parents.removeClass('Q_columns_containsExpanded');
+	$parents.siblings().removeClass('Q_columns_siblingContainsExpanded');
 }
 
 function _topZ() {
