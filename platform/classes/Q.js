@@ -3050,19 +3050,23 @@ Q.view = function _Q_view(viewName, params, options) {
  * @return {String|false} The absolute path if file exists, false if it does not
  */
 Q.realPath = function _Q_realPath(filename, ignoreCache) {
-  if (!ignoreCache && (filename in realPath_results)) {
+	if (!ignoreCache && (filename in realPath_results)) {
 		return realPath_results[filename];
 	}
-	var result = false, paths = (process.env.NODE_PATH || '').split(Q.PS);
-	for (var i = 0; i<=paths.length; ++i) {
-		var p = (i == paths.length) ? '' : paths[i];
-		var fullpath = path.normalize((p.slice(-1) === Q.DS) ? p + filename : p + Q.DS + filename);
-		if (fs.existsSync(fullpath)) {
-			result = fullpath;
-			break;
+	var result = false;
+	var paths = (process.env.NODE_PATH || '').split(Q.PS);
+	paths.unshift('');
+	paths.some(function (p) {
+		var fullpath = path.normalize(p + (p && !p.endsWith(Q.DS) ? Q.DS : '') + filename);
+		if (!fs.existsSync(fullpath)) {
+			return false;
 		}
-  }
-	realPath_results[filename] = result;
+		result = fullpath;
+		return true;
+	});
+	if (result !== false) {
+		realPath_results[filename] = result;
+	}
 	return result;
 };
 var realPath_results = {};
