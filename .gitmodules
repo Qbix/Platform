@@ -67,3 +67,6 @@
 [submodule "platform/plugins/Q/web/js/safescript"]
 	path = platform/plugins/Q/web/js/safescript
 	url = https://github.com/SafeScript/safescript
+[submodule "platform/plugins/Editors"]
+	path = platform/plugins/Editors
+	url = https://github.com/Qbix/Editors.git
