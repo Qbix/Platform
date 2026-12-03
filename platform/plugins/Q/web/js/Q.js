@@ -12452,7 +12452,7 @@ Q.loadUrl = function _Q_loadUrl(url, options) {
 			// but some of the new scripts will be added.
 
 			if (Q.Notices.toRemove) {
-				Q.handle(Q.Notice.sremove(Q.Notice.toRemove));
+				Q.handle(Q.Notices.remove(Q.Notice.toRemove));
 				delete Q.Notices.toRemove;
 			}
 
@@ -19072,7 +19072,7 @@ Q.beforeInit.addOnce(function () {
 		Q.cookie('Q_dpr', window.devicePixelRatio);
 	}
 	var e;
-	var slotNames = ['dashboard', 'notices'];
+	var slotNames = ['dashboard'];
 	for (var i=0; i<slotNames.length; ++i) {
 		var sn = slotNames[i];
 		if (Q.ignoreBackwardCompatibility === true
