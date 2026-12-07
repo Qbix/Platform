@@ -20,8 +20,13 @@ class Q_Crypto
      * It performs protocol-level typed signing (not raw message signing).
      *
      * Supported formats:
-     * - "ES256" / "p256" → NIST P-256 + SHA-256 (Q-native)
-     * - "EIP712" / "k256" → secp256k1 + keccak256 (Ethereum-style)
+     * - "ES256" / "p256"   → NIST P-256 + SHA-256 (Q-native)
+     * - "ES384" / "p384"   → NIST P-384 + SHA-384 (high-assurance classical)
+     * - "EIP712" / "k256"  → secp256k1 + keccak256 (Ethereum-style)
+     * - "EDDSA"            → Ed25519 (signs canonical bytes directly)
+     * - "ML-DSA-65"        → FIPS 204 post-quantum
+     * - "SPHINCS128S"      → SPHINCS+-SHA2-128s post-quantum
+     * - "XMSS20"           → XMSS-SHA2-20-256 (stateful)
      *
      * SECURITY PROPERTIES:
      * - Secret is never stored
@@ -80,6 +85,13 @@ class Q_Crypto
         $primaryType = $options['primaryType'];
         $domain      = $options['domain'] ?? [];
         $format      = self::normalizeFormat($options['format'] ?? 'ES256');
+
+        // -------------------------------------------------
+        // Dispatch PQ/EdDSA formats to signPQ()
+        // -------------------------------------------------
+        if (in_array($format, ['p384', 'eddsa', 'ml-dsa-65', 'sphincs128s', 'xmss20'], true)) {
+            return self::signPQ($options);
+        }
 
         // -------------------------------------------------
         // Derive keypair ONCE
@@ -169,6 +181,268 @@ class Q_Crypto
             'signatureHex' => '0x' . bin2hex($der),
             'publicKey'    => $kp['publicKey']
         ];
+    }
+
+    /**
+     * Sign a typed message with a PQ or EdDSA keypair.
+     *
+     * All PQ/EdDSA formats sign the canonical bytes directly
+     * (the algorithm hashes internally). The canonical payload
+     * structure is the same as ES256: {domain, primaryType, types, message}
+     * → Q_Data::canonicalize().
+     *
+     * @method signPQ
+     * @static
+     * @param array $options  Same as sign(), with format set to a PQ format
+     * @return array
+     * @throws Exception
+     */
+    /**
+     * Sign raw bytes with the given format and secret.
+     *
+     * This is the lowest-level signing primitive. Both Q_Crypto::sign()
+     * (typed messages) and Q_Crypto_OpenClaim::sign() (OCP claims)
+     * delegate here for the actual cryptographic signing.
+     *
+     * @method signRaw
+     * @static
+     * @param string $data    Raw bytes to sign
+     * @param string $secret  Raw binary secret (32 bytes recommended)
+     * @param string $format  Signing format (normalized)
+     * @param array  $extra   Extra options (e.g. 'xmssState' for XMSS20)
+     * @return array { signature: binary, publicKey: binary, format: string }
+     * @throws Exception
+     */
+    public static function signRaw(string $data, string $secret, string $format, array $extra = []): array
+    {
+        $format = self::normalizeFormat($format);
+        $kp = self::internalKeypair([
+            'secret' => $secret,
+            'format' => $format
+        ]);
+
+        if ($format === 'p256') {
+            $digest = Q_Data::digest('sha256', $data);
+            $rs  = Q_ECC::signDigest($digest, bin2hex($kp['privateKey']), 'P256');
+            $sig = hex2bin(str_pad($rs[0], 64, '0', STR_PAD_LEFT))
+                 . hex2bin(str_pad($rs[1], 64, '0', STR_PAD_LEFT));
+            return ['signature' => $sig, 'publicKey' => $kp['publicKey'], 'format' => $format];
+        }
+
+        if ($format === 'p384') {
+            $digest = Q_Data::digest('sha384', $data);
+            $rs  = Q_ECC::signDigest($digest, bin2hex($kp['privateKey']), 'P384');
+            $sig = hex2bin(str_pad($rs[0], 96, '0', STR_PAD_LEFT))
+                 . hex2bin(str_pad($rs[1], 96, '0', STR_PAD_LEFT));
+            return ['signature' => $sig, 'publicKey' => $kp['publicKey'], 'format' => $format];
+        }
+
+        if ($format === 'eddsa') {
+            $edSk = sodium_crypto_sign_secretkey(
+                sodium_crypto_sign_seed_keypair($kp['privateKey'])
+            );
+            $sig = sodium_crypto_sign_detached($data, $edSk);
+            return ['signature' => $sig, 'publicKey' => $kp['publicKey'], 'format' => $format];
+        }
+
+        if ($format === 'ml-dsa-65') {
+            $sig = Q_PQ::sign($data, $kp['privateKey']);
+            return ['signature' => $sig, 'publicKey' => $kp['publicKey'], 'format' => $format];
+        }
+
+        if ($format === 'sphincs128s') {
+            $r = Q_Crypto_OpenClaim::_sphincsNodeOp('sign', [
+                'msg' => base64_encode($data),
+                'sk'  => base64_encode($kp['privateKey']),
+            ]);
+            return ['signature' => base64_decode($r['sig']), 'publicKey' => $kp['publicKey'], 'format' => $format];
+        }
+
+        if ($format === 'xmss20') {
+            $xmssState = $extra['xmssState'] ?? null;
+            if (!$xmssState) throw new Exception("XMSS20 signRaw requires extra['xmssState']");
+            $sig = Q_Crypto_XMSS20::sign($data, $kp['privateKey'], $xmssState);
+            return ['signature' => $sig, 'publicKey' => $kp['publicKey'], 'format' => $format];
+        }
+
+        throw new Exception("signRaw: unsupported format {$format} (use sign() for k256/EIP712)");
+    }
+
+    /**
+     * Verify raw bytes against a signature.
+     *
+     * @method verifyRaw
+     * @static
+     * @param string $data      Raw bytes that were signed
+     * @param string $signature Raw binary signature
+     * @param string $publicKey Raw binary public key
+     * @param string $format    Signing format
+     * @return bool
+     */
+    public static function verifyRaw(string $data, string $signature, string $publicKey, string $format): bool
+    {
+        $format = self::normalizeFormat($format);
+
+        try {
+            if ($format === 'p256') {
+                $digest = Q_Data::digest('sha256', $data);
+                $rHex = bin2hex(substr($signature, 0, 32));
+                $sHex = bin2hex(substr($signature, 32, 32));
+                return Q_ECC::verifyDigest($digest, [$rHex, $sHex], $publicKey, 'P256');
+            }
+
+            if ($format === 'p384') {
+                $digest = Q_Data::digest('sha384', $data);
+                $rHex = bin2hex(substr($signature, 0, 48));
+                $sHex = bin2hex(substr($signature, 48, 48));
+                return Q_ECC::verifyDigest($digest, [$rHex, $sHex], $publicKey, 'P384');
+            }
+
+            if ($format === 'eddsa') {
+                return strlen($signature) === SODIUM_CRYPTO_SIGN_BYTES
+                    && strlen($publicKey) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES
+                    && sodium_crypto_sign_verify_detached($signature, $data, $publicKey);
+            }
+
+            if ($format === 'ml-dsa-65') {
+                return Q_PQ::verify($signature, $data, $publicKey);
+            }
+
+            if ($format === 'sphincs128s') {
+                return Q_Crypto_OpenClaim::_sphincsNodeVerify(
+                    base64_encode($signature), $data, $publicKey
+                );
+            }
+
+            if ($format === 'xmss20') {
+                return Q_Crypto_XMSS20::verify($signature, $data, $publicKey);
+            }
+        } catch (Exception $e) {
+            return false;
+        }
+
+        throw new Exception("verifyRaw: unsupported format {$format}");
+    }
+
+    private static function signPQ(array $options): array
+    {
+        $secret      = $options['secret'];
+        $message     = $options['message'];
+        $types       = $options['types'];
+        $primaryType = $options['primaryType'];
+        $domain      = $options['domain'] ?? [];
+        $format      = self::normalizeFormat($options['format']);
+
+        $kp = self::internalKeypair([
+            'secret' => $secret,
+            'format' => $format
+        ]);
+
+        // Build canonical payload — same structure as ES256
+        $payload = [
+            'domain'      => $domain,
+            'primaryType' => $primaryType,
+            'types'       => $types,
+            'message'     => $message
+        ];
+        $canonical = Q_Data::canonicalize($payload);
+
+        /* ── ES384 (P-384 + SHA-384) ── */
+        if ($format === 'p384') {
+            $digest = Q_Data::digest('sha384', $canonical);
+            $rs = Q_ECC::signDigest($digest, bin2hex($kp['privateKey']), 'P384');
+            $sig = hex2bin(str_pad($rs[0], 96, '0', STR_PAD_LEFT))
+                 . hex2bin(str_pad($rs[1], 96, '0', STR_PAD_LEFT));
+
+            return [
+                'format'       => 'es384',
+                'curve'        => 'p384',
+                'hashAlg'      => 'sha384',
+                'domain'       => $domain,
+                'primaryType'  => $primaryType,
+                'digest'       => bin2hex($digest),
+                'signature'    => $sig,
+                'signatureHex' => '0x' . bin2hex($sig),
+                'publicKey'    => $kp['publicKey']
+            ];
+        }
+
+        /* ── EdDSA (Ed25519) ── */
+        if ($format === 'eddsa') {
+            $edSk = sodium_crypto_sign_secretkey(
+                sodium_crypto_sign_seed_keypair($kp['privateKey'])
+            );
+            $sig = sodium_crypto_sign_detached($canonical, $edSk);
+
+            return [
+                'format'       => 'eddsa',
+                'hashAlg'      => 'sha512',
+                'domain'       => $domain,
+                'primaryType'  => $primaryType,
+                'digest'       => bin2hex(Q_Data::digest('sha256', $canonical)),
+                'signature'    => $sig,
+                'signatureHex' => '0x' . bin2hex($sig),
+                'publicKey'    => $kp['publicKey']
+            ];
+        }
+
+        /* ── ML-DSA-65 ── */
+        if ($format === 'ml-dsa-65') {
+            $sig = Q_PQ::sign($canonical, $kp['privateKey']);
+
+            return [
+                'format'       => 'ml-dsa-65',
+                'hashAlg'      => 'sha256',
+                'domain'       => $domain,
+                'primaryType'  => $primaryType,
+                'digest'       => bin2hex(Q_Data::digest('sha256', $canonical)),
+                'signature'    => $sig,
+                'signatureHex' => '0x' . bin2hex($sig),
+                'publicKey'    => $kp['publicKey']
+            ];
+        }
+
+        /* ── SPHINCS+-SHA2-128s ── */
+        if ($format === 'sphincs128s') {
+            $r = Q_Crypto_OpenClaim::_sphincsNodeOp('sign', [
+                'msg' => base64_encode($canonical),
+                'sk'  => base64_encode($kp['privateKey']),
+            ]);
+            $sig = base64_decode($r['sig']);
+
+            return [
+                'format'       => 'sphincs128s',
+                'hashAlg'      => 'sha256',
+                'domain'       => $domain,
+                'primaryType'  => $primaryType,
+                'digest'       => bin2hex(Q_Data::digest('sha256', $canonical)),
+                'signature'    => $sig,
+                'signatureHex' => '0x' . bin2hex($sig),
+                'publicKey'    => $kp['publicKey']
+            ];
+        }
+
+        /* ── XMSS-SHA2-20-256 ── */
+        if ($format === 'xmss20') {
+            $xmssState = $options['xmssState'] ?? null;
+            if (!$xmssState) {
+                throw new Exception("XMSS20 signing requires options['xmssState']");
+            }
+            $sig = Q_Crypto_XMSS20::sign($canonical, $kp['privateKey'], $xmssState);
+
+            return [
+                'format'       => 'xmss20',
+                'hashAlg'      => 'sha256',
+                'domain'       => $domain,
+                'primaryType'  => $primaryType,
+                'digest'       => bin2hex(Q_Data::digest('sha256', $canonical)),
+                'signature'    => $sig,
+                'signatureHex' => '0x' . bin2hex($sig),
+                'publicKey'    => $kp['publicKey']
+            ];
+        }
+
+        throw new Exception("Unsupported PQ format: {$format}");
     }
 
     /**
@@ -508,6 +782,158 @@ class Q_Crypto
             }
         }
 
+        /* =================================================
+         * ES384 (P-384 + SHA-384)
+         * ================================================= */
+        if ($format === 'p384') {
+
+            if (empty($options['publicKey']) || !is_string($options['publicKey'])) {
+                throw new Exception("es384 verify requires publicKey (hex or binary)");
+            }
+            if (empty($options['signature'])) {
+                throw new Exception("es384 verify requires signature");
+            }
+
+            $payload = array(
+                'domain'      => $options['domain'] ?? [],
+                'primaryType' => $options['primaryType'],
+                'types'       => $options['types'],
+                'message'     => $options['message']
+            );
+
+            $canonical = Q_Data::canonicalize($payload);
+            $digest = Q_Data::digest('sha384', $canonical);
+
+            try {
+                $sigBin = is_string($options['signature']) && (
+                    strpos($options['signature'], '0x') === 0 ||
+                    ctype_xdigit($options['signature'])
+                )
+                    ? self::hexToBinMaybe($options['signature'])
+                    : $options['signature'];
+
+                // P-384 r and s are each 48 bytes
+                $rHex = bin2hex(substr($sigBin, 0, 48));
+                $sHex = bin2hex(substr($sigBin, 48, 48));
+                return Q_ECC::verifyDigest($digest, [$rHex, $sHex], $options['publicKey'], 'P384');
+            } catch (Exception $e) {
+                return false;
+            }
+        }
+
+        /* =================================================
+         * EdDSA (Ed25519)
+         * ================================================= */
+        if ($format === 'eddsa') {
+            if (empty($options['publicKey']) || !is_string($options['publicKey'])) {
+                throw new Exception("eddsa verify requires publicKey (binary)");
+            }
+
+            $payload = [
+                'domain'      => $options['domain'] ?? [],
+                'primaryType' => $options['primaryType'],
+                'types'       => $options['types'],
+                'message'     => $options['message']
+            ];
+            $canonical = Q_Data::canonicalize($payload);
+
+            try {
+                $sigBin = is_string($options['signature']) && (
+                    strpos($options['signature'], '0x') === 0 || ctype_xdigit($options['signature'])
+                ) ? self::hexToBinMaybe($options['signature']) : $options['signature'];
+
+                return strlen($sigBin) === SODIUM_CRYPTO_SIGN_BYTES
+                    && strlen($options['publicKey']) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES
+                    && sodium_crypto_sign_verify_detached($sigBin, $canonical, $options['publicKey']);
+            } catch (Exception $e) {
+                return false;
+            }
+        }
+
+        /* =================================================
+         * ML-DSA-65 (FIPS 204 post-quantum)
+         * ================================================= */
+        if ($format === 'ml-dsa-65') {
+            if (empty($options['publicKey']) || !is_string($options['publicKey'])) {
+                throw new Exception("ml-dsa-65 verify requires publicKey (binary)");
+            }
+
+            $payload = [
+                'domain'      => $options['domain'] ?? [],
+                'primaryType' => $options['primaryType'],
+                'types'       => $options['types'],
+                'message'     => $options['message']
+            ];
+            $canonical = Q_Data::canonicalize($payload);
+
+            try {
+                $sigBin = is_string($options['signature']) && (
+                    strpos($options['signature'], '0x') === 0 || ctype_xdigit($options['signature'])
+                ) ? self::hexToBinMaybe($options['signature']) : $options['signature'];
+
+                return Q_PQ::verify($sigBin, $canonical, $options['publicKey']);
+            } catch (Exception $e) {
+                return false;
+            }
+        }
+
+        /* =================================================
+         * SPHINCS+-SHA2-128s (post-quantum)
+         * ================================================= */
+        if ($format === 'sphincs128s') {
+            if (empty($options['publicKey']) || !is_string($options['publicKey'])) {
+                throw new Exception("sphincs128s verify requires publicKey (binary)");
+            }
+
+            $payload = [
+                'domain'      => $options['domain'] ?? [],
+                'primaryType' => $options['primaryType'],
+                'types'       => $options['types'],
+                'message'     => $options['message']
+            ];
+            $canonical = Q_Data::canonicalize($payload);
+
+            try {
+                $sigB64 = $options['signature'];
+                // If raw binary, base64-encode for the Node helper
+                if (!preg_match('/^[A-Za-z0-9+\/=]+$/', $sigB64)) {
+                    $sigB64 = base64_encode($sigB64);
+                }
+                return Q_Crypto_OpenClaim::_sphincsNodeVerify(
+                    $sigB64, $canonical, $options['publicKey']
+                );
+            } catch (Exception $e) {
+                return false;
+            }
+        }
+
+        /* =================================================
+         * XMSS-SHA2-20-256
+         * ================================================= */
+        if ($format === 'xmss20') {
+            if (empty($options['publicKey']) || !is_string($options['publicKey'])) {
+                throw new Exception("xmss20 verify requires publicKey (binary)");
+            }
+
+            $payload = [
+                'domain'      => $options['domain'] ?? [],
+                'primaryType' => $options['primaryType'],
+                'types'       => $options['types'],
+                'message'     => $options['message']
+            ];
+            $canonical = Q_Data::canonicalize($payload);
+
+            try {
+                $sigBin = is_string($options['signature']) && (
+                    strpos($options['signature'], '0x') === 0 || ctype_xdigit($options['signature'])
+                ) ? self::hexToBinMaybe($options['signature']) : $options['signature'];
+
+                return Q_Crypto_XMSS20::verify($sigBin, $canonical, $options['publicKey']);
+            } catch (Exception $e) {
+                return false;
+            }
+        }
+
         throw new Exception("Unknown signature format: {$format}");
     }
 
@@ -794,6 +1220,43 @@ class Q_Crypto
         }
 
         // -------------------------------------------------
+        // p384 / secp384r1 (high-assurance classical)
+        // Derivation: HKDF-SHA256(secret, "q.crypto.p384.private-key") → 48-byte scalar
+        // -------------------------------------------------
+        if ($format === 'p384') {
+
+            $privateKeyBytes = Q_Data::derive(
+                $secret,
+                'q.crypto.p384.private-key',
+                ['size' => 48]
+            );
+
+            $generator = EccFactory::getNistCurves()->generator384();
+            $n = $generator->getOrder();
+
+            $d = gmp_mod(gmp_init(bin2hex($privateKeyBytes), 16), $n);
+            if (gmp_cmp($d, 0) === 0) {
+                throw new Exception("Derived invalid p384 scalar");
+            }
+
+            $privateKey = $generator->getPrivateKeyFrom($d);
+            $publicKey  = $privateKey->getPublicKey();
+
+            $x = str_pad(gmp_strval($publicKey->getPoint()->getX(), 16), 96, '0', STR_PAD_LEFT);
+            $y = str_pad(gmp_strval($publicKey->getPoint()->getY(), 16), 96, '0', STR_PAD_LEFT);
+
+            $publicKeyRaw = hex2bin('04' . $x . $y);
+
+            return [
+                'format'     => 'ES384',
+                'curve'      => 'p384',
+                'hashAlg'    => 'sha384',
+                'privateKey' => $privateKeyBytes,
+                'publicKey'  => $publicKeyRaw
+            ];
+        }
+
+        // -------------------------------------------------
         // ML-DSA-65 (FIPS 204 post-quantum)
         // Derivation: HKDF-SHA256(secret, "q.crypto.ml-dsa-65.private-key") → 32-byte seed
         // → Q_PQ::keygen(seed) → {publicKey(1952), secretKey(4032)}
@@ -896,6 +1359,9 @@ class Q_Crypto
             case 'es256':
             case 'p256':
                 return 'p256';
+            case 'es384':
+            case 'p384':
+                return 'p384';
             case 'ml-dsa-65':
                 return 'ml-dsa-65';
             case 'eddsa':

@@ -139,6 +139,36 @@ Q.exports(function (Q) {
 				}
 
 				// -------------------------------------------------
+				// ES384 / P-384
+				// -------------------------------------------------
+				if (format === "ES384") {
+
+					const noble = await import(
+						Q.url("{{Q}}/js/crypto/curves/nist.js")
+					);
+
+					// Deterministic scalar via HKDF-SHA256
+					const privateKey = await Q.Data.derive(
+						secret,
+						"q.crypto.p384.private-key",
+						{ size: 48 }
+					); // Uint8Array(48)
+
+					// Uncompressed public key: 0x04 || X(48) || Y(48)
+					const publicKey = noble.p384.getPublicKey(privateKey, false);
+
+					resolve({
+						format:     "es384",
+						curve:      "p384",
+						hashAlg:    "sha384",
+						privateKey: privateKey, // Uint8Array(48)
+						publicKey:  publicKey   // Uint8Array(97)
+					});
+
+					return;
+				}
+
+				// -------------------------------------------------
 				// ML-DSA-65 / FIPS 204 (post-quantum)
 				// -------------------------------------------------
 				if (format === "ML-DSA-65") {

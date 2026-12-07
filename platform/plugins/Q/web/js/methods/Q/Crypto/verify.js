@@ -1,9 +1,18 @@
 Q.exports(function (Q) {
 
 	/**
-	 * Verify typed signatures (Q-native or EIP-712).
+	 * Verify typed signatures.
 	 *
-	 * Always returns a boolean.
+	 * Supported formats:
+	 * - "ES256"       → NIST P-256 + SHA-256 (Q-native)
+	 * - "ES384"       → NIST P-384 + SHA-384 (high-assurance classical)
+	 * - "EIP712"      → secp256k1 + keccak256 (Ethereum-style)
+	 * - "EDDSA"       → Ed25519 (verifies against canonical bytes)
+	 * - "ML-DSA-65"   → FIPS 204 post-quantum
+	 * - "SPHINCS128S" → SPHINCS+-SHA2-128s post-quantum
+	 * - "XMSS20"      → XMSS-SHA2-20-256
+	 *
+	 * Always returns a boolean (via promise).
 	 *
 	 * Optional recovery:
 	 * - If options.recovered is an object, recovered signer info
@@ -215,6 +224,207 @@ Q.exports(function (Q) {
 				}
 			}
 
+			/* =================================================
+			 * ES384 (P-384 + SHA-384)
+			 * ================================================= */
+			if (format === "ES384") {
+
+				if (!(options.publicKey instanceof Uint8Array)) {
+					throw new Error("ES384 verify requires publicKey (Uint8Array)");
+				}
+				if (!(options.signature instanceof Uint8Array)) {
+					throw new Error("ES384 verify requires signature (Uint8Array)");
+				}
+
+				const payload384 = {
+					domain:      options.domain || {},
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+
+				const canonical384 = Q.Data.canonicalize(payload384);
+				const data384 = new TextEncoder().encode(canonical384);
+
+				try {
+					const { decodeEcdsaDer: decodeDer384 } = await import(
+						Q.url("{{Q}}/js/crypto/encoder.js")
+					);
+					const { r: r384, s: s384 } = decodeDer384(options.signature);
+					// P-384 r and s are each 48 bytes
+					const rawSig384 = new Uint8Array(96);
+					rawSig384.set(padToN(r384, 48), 0);
+					rawSig384.set(padToN(s384, 48), 48);
+
+					const key384 = await crypto.subtle.importKey(
+						"raw",
+						options.publicKey,
+						{ name: "ECDSA", namedCurve: "P-384" },
+						false,
+						["verify"]
+					);
+
+					const ok384 = await crypto.subtle.verify(
+						{ name: "ECDSA", hash: "SHA-384" },
+						key384,
+						rawSig384,
+						data384
+					);
+					resolve(ok384);
+				} catch (e) {
+					resolve(false);
+				}
+				return;
+			}
+
+			/* =================================================
+			 * EdDSA (Ed25519)
+			 * ================================================= */
+			if (format === "EDDSA") {
+
+				if (!(options.publicKey instanceof Uint8Array)) {
+					throw new Error("EDDSA verify requires publicKey (Uint8Array)");
+				}
+
+				const payload = {
+					domain:      options.domain || {},
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical = Q.Data.canonicalize(payload);
+				const data      = new TextEncoder().encode(canonical);
+
+				try {
+					let sigBytes = options.signature;
+					if (typeof sigBytes === "string") {
+						sigBytes = Q.Data.fromBase64(sigBytes);
+					}
+
+					// Import raw 32-byte Ed25519 public key via SPKI wrapping
+					const spkiHdr = new Uint8Array([
+						0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,0x03,0x21,0x00
+					]);
+					const spkiDer = new Uint8Array(spkiHdr.length + options.publicKey.length);
+					spkiDer.set(spkiHdr);
+					spkiDer.set(options.publicKey, spkiHdr.length);
+
+					const pubKey = await crypto.subtle.importKey(
+						"spki", spkiDer, { name: "Ed25519" }, false, ["verify"]
+					);
+					const ok = await crypto.subtle.verify(
+						{ name: "Ed25519" }, pubKey, sigBytes, data
+					);
+					resolve(ok);
+				} catch (e) {
+					resolve(false);
+				}
+				return;
+			}
+
+			/* =================================================
+			 * ML-DSA-65 (FIPS 204 post-quantum)
+			 * ================================================= */
+			if (format === "ML-DSA-65") {
+
+				if (!(options.publicKey instanceof Uint8Array)) {
+					throw new Error("ML-DSA-65 verify requires publicKey (Uint8Array)");
+				}
+
+				const pq = await import(Q.url("{{Q}}/js/crypto/pq/ml-dsa.js"));
+
+				const payload = {
+					domain:      options.domain || {},
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical = Q.Data.canonicalize(payload);
+				const data      = new TextEncoder().encode(canonical);
+
+				try {
+					let sigBytes = options.signature;
+					if (typeof sigBytes === "string") {
+						sigBytes = Q.Data.fromBase64(sigBytes);
+					}
+					const ok = pq.ml_dsa65.verify(sigBytes, data, options.publicKey);
+					resolve(ok);
+				} catch (e) {
+					resolve(false);
+				}
+				return;
+			}
+
+			/* =================================================
+			 * SPHINCS+-SHA2-128s (post-quantum)
+			 * ================================================= */
+			if (format === "SPHINCS128S") {
+
+				if (!(options.publicKey instanceof Uint8Array)) {
+					throw new Error("SPHINCS128S verify requires publicKey (Uint8Array)");
+				}
+
+				const pq = await import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"));
+
+				const payload = {
+					domain:      options.domain || {},
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical = Q.Data.canonicalize(payload);
+				const data      = new TextEncoder().encode(canonical);
+
+				try {
+					let sigBytes = options.signature;
+					if (typeof sigBytes === "string") {
+						sigBytes = Q.Data.fromBase64(sigBytes);
+					}
+					const ok = pq.slh_dsa_sha2_128s.verify(
+						new Uint8Array(sigBytes),
+						new Uint8Array(data),
+						new Uint8Array(options.publicKey)
+					);
+					resolve(ok);
+				} catch (e) {
+					resolve(false);
+				}
+				return;
+			}
+
+			/* =================================================
+			 * XMSS-SHA2-20-256
+			 * ================================================= */
+			if (format === "XMSS20") {
+
+				if (!(options.publicKey instanceof Uint8Array)) {
+					throw new Error("XMSS20 verify requires publicKey (Uint8Array)");
+				}
+
+				const xmss = await import(Q.url("{{Q}}/js/crypto/xmss20.js"));
+
+				const payload = {
+					domain:      options.domain || {},
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical = Q.Data.canonicalize(payload);
+				const data      = new TextEncoder().encode(canonical);
+
+				try {
+					let sigBytes = options.signature;
+					if (typeof sigBytes === "string") {
+						sigBytes = Q.Data.fromBase64(sigBytes);
+					}
+					const ok = xmss.verify(sigBytes, data, options.publicKey);
+					resolve(ok);
+				} catch (e) {
+					resolve(false);
+				}
+				return;
+			}
+
 			throw new Error("Unknown signature format: " + format);
 		});
 	};
@@ -223,10 +433,15 @@ Q.exports(function (Q) {
 	// may carry a leading 0x00 sign-guard byte or be shorter than 32 bytes)
 	// to exactly 32 bytes, as WebCrypto's raw P1363 format requires.
 	function padTo32(bytes) {
+		return padToN(bytes, 32);
+	}
+
+	// Left-pad/truncate a big-endian byte array to exactly `len` bytes.
+	function padToN(bytes, len) {
 		let n = 0n;
 		for (const b of bytes) { n = (n << 8n) | BigInt(b); }
-		const out = new Uint8Array(32);
-		for (let i = 31; i >= 0; i--) { out[i] = Number(n & 0xffn); n >>= 8n; }
+		const out = new Uint8Array(len);
+		for (let i = len - 1; i >= 0; i--) { out[i] = Number(n & 0xffn); n >>= 8n; }
 		return out;
 	}
 
