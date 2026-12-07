@@ -190,6 +190,12 @@ class Q_Crypto_OpenClaim
         $fmt = strtoupper($format);
         if ($fmt === 'ML-DSA-65') {
             $signerKey = self::_pqPublicKeyToKeyString($kp['publicKey']);
+        } elseif ($fmt === 'EDDSA') {
+            $signerKey = 'data:key/eddsa;base64,' . base64_encode($kp['publicKey']);
+        } elseif ($fmt === 'SPHINCS128S') {
+            $signerKey = 'data:key/sphincs128s;base64,' . base64_encode($kp['publicKey']);
+        } elseif ($fmt === 'XMSS20') {
+            $signerKey = 'data:key/xmss20;base64,' . base64_encode($kp['publicKey']);
         } else {
             $signerKey = self::_rawPublicKeyToKeyString($kp['publicKey']);
         }
@@ -212,6 +218,28 @@ class Q_Crypto_OpenClaim
         if ($fmt === 'ML-DSA-65') {
             // ML-DSA-65 signs the canonical bytes directly (FIPS 204 internal hashing)
             $sig = Q_PQ::sign($canon, $kp['privateKey']);
+            $state['signatures'][$idx] = base64_encode($sig);
+        } elseif ($fmt === 'EDDSA') {
+            // Ed25519: sign canonical bytes with libsodium
+            // privateKey here is 32-byte seed; sodium wants 64-byte expanded key
+            $edSk = sodium_crypto_sign_secretkey(
+                sodium_crypto_sign_seed_keypair($kp['privateKey'])
+            );
+            $sig = sodium_crypto_sign_detached($canon, $edSk);
+            $state['signatures'][$idx] = base64_encode($sig);
+        } elseif ($fmt === 'SPHINCS128S') {
+            // SPHINCS+-SHA2-128s: delegate to Node subprocess
+            // helper expects { msg: base64, sk: base64 } and returns { sig: base64 }
+            $r = self::_sphincsNodeOp('sign', [
+                'msg' => base64_encode($canon),
+                'sk'  => base64_encode($kp['privateKey']),
+            ]);
+            $state['signatures'][$idx] = $r['sig'];
+        } elseif ($fmt === 'XMSS20') {
+            // XMSS-SHA2-20-256: requires caller to pass state via $existing['xmssState']
+            $xmssState = $existing['xmssState'] ?? null;
+            if (!$xmssState) throw new \Exception('Q_Crypto_OpenClaim::sign: XMSS20 requires existing[xmssState]');
+            $sig = Q_Crypto_XMSS20::sign($canon, $kp['privateKey'], $xmssState);
             $state['signatures'][$idx] = base64_encode($sig);
         } else {
             // ES256: SHA-256 digest + ECDSA P-256
@@ -325,6 +353,44 @@ class Q_Crypto_OpenClaim
                         $pkRaw  = $ko['value'];
                         // ML-DSA-65 verifies against canonical bytes (not digest)
                         if (Q_PQ::verify($sigRaw, $canon, $pkRaw)) {
+                            $valid++;
+                            break;
+                        }
+                    } catch (\Exception $e) { /* try next */ }
+                    continue;
+                }
+
+                // ── EdDSA / Ed25519 ───────────────────────────────────────
+                if ($fmt === 'EDDSA') {
+                    try {
+                        $sigRaw = base64_decode($sig);
+                        $pkRaw  = is_string($ko['value']) ? $ko['value'] : '';
+                        // libsodium: verify detached signature against canonical bytes
+                        if (strlen($sigRaw) === SODIUM_CRYPTO_SIGN_BYTES &&
+                            strlen($pkRaw) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES &&
+                            sodium_crypto_sign_verify_detached($sigRaw, $canon, $pkRaw)) {
+                            $valid++;
+                            break;
+                        }
+                    } catch (\Exception $e) { /* try next */ }
+                    continue;
+                }
+
+                // ── SPHINCS+-SHA2-128s ────────────────────────────────────
+                if ($fmt === 'SPHINCS128S') {
+                    try {
+                        $ok = self::_sphincsNodeVerify($sig, $canon, $ko['value']);
+                        if ($ok) { $valid++; break; }
+                    } catch (\Exception $e) { /* try next */ }
+                    continue;
+                }
+
+                // ── XMSS-SHA2-20-256 ─────────────────────────────────────
+                if ($fmt === 'XMSS20') {
+                    try {
+                        $sigRaw = base64_decode($sig);
+                        $pkRaw  = is_string($ko['value']) ? $ko['value'] : '';
+                        if (Q_Crypto_XMSS20::verify($sigRaw, $canon, $pkRaw)) {
                             $valid++;
                             break;
                         }
@@ -454,5 +520,109 @@ class Q_Crypto_OpenClaim
         $prefix = hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200');
         $spki   = $prefix . $rawPublicKey;  // rawPublicKey is 65 bytes including 0x04
         return 'data:key/es256;base64,' . base64_encode($spki);
+    }
+
+    // ─── SPHINCS+ subprocess delegation ──────────────────────────────────────
+
+    /**
+     * Find the sphincs-helper.js script alongside this file (or in the
+     * platform/classes/Q/Crypto/ directory).
+     */
+    private static function _sphincsHelperPath(): string
+    {
+        $candidates = [
+            __DIR__ . '/sphincs-helper.js',
+            dirname(__DIR__, 3) . '/plugins/Q/node_modules/.bin/sphincs-helper.js',
+        ];
+        foreach ($candidates as $p) {
+            if (file_exists($p)) return $p;
+        }
+        throw new \Exception('Q_Crypto_OpenClaim: sphincs-helper.js not found — install it alongside OpenClaim.php');
+    }
+
+    /**
+     * Run a SPHINCS+ operation via Node subprocess.
+     *
+     * @param  string $op    'keygen'|'sign'|'verify'
+     * @param  array  $data  Payload (all binary values must be base64-encoded)
+     * @return mixed         Decoded result (base64 string for keygen/sign, bool for verify)
+     */
+    private static function _sphincsNodeOp(string $op, array $data): mixed
+    {
+        $helper  = self::_sphincsHelperPath();
+        $input   = json_encode(array_merge(['op' => $op], $data));
+        $cmd     = 'node ' . escapeshellarg($helper);
+
+        $desc = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmd, $desc, $pipes);
+        if (!is_resource($proc)) throw new \Exception('Q_Crypto_OpenClaim: failed to launch sphincs-helper');
+
+        fwrite($pipes[0], $input);
+        fclose($pipes[0]);
+
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+
+        $result = json_decode($stdout, true);
+        if (!is_array($result)) {
+            throw new \Exception('sphincs-helper error: ' . $stderr);
+        }
+        return $result;
+    }
+
+    /**
+     * Verify a SPHINCS+ signature via Node subprocess.
+     */
+    private static function _sphincsNodeVerify(string $sigB64, string $msg, string $pk): bool
+    {
+        // helper expects { sig: base64, msg: base64, pk: base64 } and returns { ok: bool }
+        $result = self::_sphincsNodeOp('verify', [
+            'sig' => $sigB64,
+            'msg' => base64_encode($msg),
+            'pk'  => base64_encode($pk),
+        ]);
+        return (bool)($result['ok'] ?? false);
+    }
+
+    // ─── Key generation helpers ───────────────────────────────────────────────
+
+    /**
+     * Generate an EdDSA (Ed25519) keypair from a 32-byte seed using libsodium.
+     * Returns ['publicKey' => 32 bytes, 'privateKey' => 32 bytes seed].
+     */
+    public static function keygenEddsa(string $seed): array
+    {
+        if (strlen($seed) < 32) throw new \Exception('EdDSA keygen: seed must be 32 bytes');
+        $seed32   = substr($seed, 0, 32);
+        $combined = sodium_crypto_sign_seed_keypair($seed32);
+        return [
+            'publicKey'  => sodium_crypto_sign_publickey($combined),  // 32 bytes
+            'privateKey' => $seed32,                                   // 32-byte seed
+        ];
+    }
+
+    /**
+     * Generate a SPHINCS+-SHA2-128s keypair from a seed via Node.
+     * SLH-DSA-SHA2-128s requires exactly 48 bytes (SK_SEED‖SK_PRF‖PK_SEED, 16 each).
+     * If $seed is longer the first 48 bytes are used; if shorter an exception is thrown.
+     * Returns ['publicKey' => 32 bytes, 'privateKey' => 96 bytes (SK‖PK)].
+     */
+    public static function keygenSphincS(string $seed): array
+    {
+        if (strlen($seed) < 48) throw new \Exception('SPHINCS+ keygen: seed must be at least 48 bytes');
+        $seed48 = substr($seed, 0, 48);
+        $result = self::_sphincsNodeOp('keygen', ['seed' => base64_encode($seed48)]);
+        // helper returns { publicKey, secretKey }
+        return [
+            'publicKey'  => base64_decode($result['publicKey']),
+            'privateKey' => base64_decode($result['secretKey']),
+        ];
     }
 }

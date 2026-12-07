@@ -166,6 +166,125 @@ Q.exports(function (Q) {
 					return;
 				}
 
+				// -------------------------------------------------
+				// EdDSA / Ed25519
+				// -------------------------------------------------
+				if (format === "EDDSA") {
+
+					// HKDF-SHA256(secret, "q.crypto.eddsa.private-key") → 32-byte seed
+					const seed = await Q.Data.derive(
+						secret,
+						"q.crypto.eddsa.private-key",
+						{ size: 32 }
+					);
+
+					// Derive public key via SubtleCrypto Ed25519
+					const rawKey = await crypto.subtle.importKey(
+						"raw",
+						seed,
+						{ name: "Ed25519" },
+						false,
+						["sign"]
+					);
+
+					// Export SPKI to get the public key — Ed25519 SPKI is 44 bytes,
+					// raw public key is the last 32 bytes.
+					// But we need a CryptoKeyPair to get the public key from a private seed.
+					// Instead, generate via sign-then-extract: use a workaround.
+					// Correct path: generateKey with a fixed seed isn't possible in SubtleCrypto;
+					// import "pkcs8" with the DER-wrapped seed to get a CryptoKey, then
+					// derive the public key from it.
+
+					// RFC 8410 PKCS#8 DER for Ed25519 private seed:
+					// 302e 020100 300506032b657004220420 <32 bytes seed>
+					const pkcs8Hdr = new Uint8Array([
+						0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,
+						0x04,0x22,0x04,0x20
+					]);
+					const pkcs8Der = new Uint8Array(pkcs8Hdr.length + seed.length);
+					pkcs8Der.set(pkcs8Hdr);
+					pkcs8Der.set(seed, pkcs8Hdr.length);
+
+					const privCryptoKey = await crypto.subtle.importKey(
+						"pkcs8",
+						pkcs8Der,
+						{ name: "Ed25519" },
+						true,
+						["sign"]
+					);
+
+					// Get public key via JSON Web Key export — jwk.x is base64url raw 32-byte pubkey
+					const jwk = await crypto.subtle.exportKey("jwk", privCryptoKey);
+					const rawPub = Q.Data.fromBase64(
+						jwk.x.replace(/-/g, "+").replace(/_/g, "/")
+					);
+
+					resolve({
+						format:     "eddsa",
+						hashAlg:    "sha512",
+						privateKey: seed,    // Uint8Array(32) — seed
+						publicKey:  rawPub   // Uint8Array(32) — raw Ed25519 public key
+					});
+
+					return;
+				}
+
+				// -------------------------------------------------
+				// SPHINCS+-SHA2-128s
+				// -------------------------------------------------
+				if (format === "SPHINCS128S") {
+
+					const pq = await import(
+						Q.url("{{Q}}/js/crypto/pq/slh-dsa.js")
+					);
+
+					// HKDF-SHA256(secret, "q.crypto.sphincs128s.private-key") → 48-byte seed
+					const seed = await Q.Data.derive(
+						secret,
+						"q.crypto.sphincs128s.private-key",
+						{ size: 48 }
+					);
+
+					const kp = pq.slh_dsa_sha2_128s.keygen(seed);
+
+					resolve({
+						format:     "sphincs128s",
+						hashAlg:    "sha256",
+						privateKey: kp.secretKey,  // Uint8Array(96) — SK‖PK
+						publicKey:  kp.publicKey   // Uint8Array(32)
+					});
+
+					return;
+				}
+
+				// -------------------------------------------------
+				// XMSS-SHA2-20-256
+				// -------------------------------------------------
+				if (format === "XMSS20") {
+
+					const xmss = await import(
+						Q.url("{{Q}}/js/crypto/xmss20.js")
+					);
+
+					// HKDF-SHA256(secret, "q.crypto.xmss20.private-key") → 96-byte seed
+					const seed = await Q.Data.derive(
+						secret,
+						"q.crypto.xmss20.private-key",
+						{ size: 96 }
+					);
+
+					const kp = xmss.keygen(seed);
+
+					resolve({
+						format:     "xmss20",
+						hashAlg:    "sha256",
+						privateKey: kp.privateKey,  // Uint8Array(97)
+						publicKey:  kp.publicKey    // Uint8Array(64)
+					});
+
+					return;
+				}
+
 				throw new Error("Unsupported format: " + format);
 
 			} catch (e) {

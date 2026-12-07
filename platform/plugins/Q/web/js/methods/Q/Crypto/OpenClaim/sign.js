@@ -42,6 +42,18 @@ Q.exports(function (Q) {
 			return _signPQ(claim, secret, existing);
 		}
 
+		if (format === "EDDSA") {
+			return _signEdDSA(claim, secret, existing);
+		}
+
+		if (format === "SPHINCS128S") {
+			return _signSPHINCS(claim, secret, existing);
+		}
+
+		if (format === "XMSS20") {
+			return _signXMSS(claim, secret, existing);
+		}
+
 		// ── ES256 path (default) ─────────────────────────────────────────────
 		return Q.Promise.resolve(
 			import(Q.url("{{Q}}/js/crypto/curves/nist.js"))
@@ -136,6 +148,140 @@ Q.exports(function (Q) {
 
 	function _pqPublicKeyToKeyString(publicKey) {
 		return "data:key/ml-dsa-65;base64," + Q.Data.toBase64(publicKey);
+	}
+
+	// ── EdDSA (Ed25519) signing ───────────────────────────────────────────────
+
+	function _signEdDSA(claim, secret, existing) {
+		return Q.Crypto.internalKeypair({
+			secret: secret,
+			format: "EDDSA"
+		}).then(function (kp) {
+			var signerKey = "data:key/eddsa;base64," + Q.Data.toBase64(kp.publicKey);
+
+			var keys = _toArray(existing.keys != null ? existing.keys : claim.key);
+			var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+
+			_ensureStringKeys(keys);
+			_ensureUniqueKeys(keys);
+			if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+
+			var state = _buildSortedState(keys, sigs);
+			var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+
+			return Q.Crypto.OpenClaim.canonicalize(tmp).then(function (canon) {
+				var canonBytes = new TextEncoder().encode(canon);
+
+				// Import 32-byte seed as PKCS8 DER Ed25519 private key
+				var pkcs8Hdr = new Uint8Array([
+					0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,
+					0x04,0x22,0x04,0x20
+				]);
+				var pkcs8Der = new Uint8Array(pkcs8Hdr.length + kp.privateKey.length);
+				pkcs8Der.set(pkcs8Hdr);
+				pkcs8Der.set(kp.privateKey, pkcs8Hdr.length);
+
+				return crypto.subtle.importKey(
+					"pkcs8",
+					pkcs8Der,
+					{ name: "Ed25519" },
+					false,
+					["sign"]
+				).then(function (privCryptoKey) {
+					return crypto.subtle.sign(
+						{ name: "Ed25519" },
+						privCryptoKey,
+						canonBytes
+					);
+				}).then(function (sigBuf) {
+					var idx = state.keys.indexOf(signerKey);
+					state.signatures[idx] = Q.Data.toBase64(new Uint8Array(sigBuf));
+					return Object.assign({}, claim, {
+						key: state.keys,
+						sig: state.signatures
+					});
+				});
+			});
+		});
+	}
+
+	// ── SPHINCS+-SHA2-128s signing ────────────────────────────────────────────
+
+	function _signSPHINCS(claim, secret, existing) {
+		return Q.Promise.resolve(
+			import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"))
+		).then(function (pq) {
+			return Q.Crypto.internalKeypair({
+				secret: secret,
+				format: "SPHINCS128S"
+			}).then(function (kp) {
+				var signerKey = "data:key/sphincs128s;base64," + Q.Data.toBase64(kp.publicKey);
+
+				var keys = _toArray(existing.keys != null ? existing.keys : claim.key);
+				var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+
+				_ensureStringKeys(keys);
+				_ensureUniqueKeys(keys);
+				if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+
+				var state = _buildSortedState(keys, sigs);
+				var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+
+				return Q.Crypto.OpenClaim.canonicalize(tmp).then(function (canon) {
+					var canonBytes = new TextEncoder().encode(canon);
+					var sigRaw = pq.slh_dsa_sha2_128s.sign(canonBytes, kp.privateKey);
+					var idx = state.keys.indexOf(signerKey);
+					state.signatures[idx] = Q.Data.toBase64(sigRaw);
+					return Object.assign({}, claim, {
+						key: state.keys,
+						sig: state.signatures
+					});
+				});
+			});
+		});
+	}
+
+	// ── XMSS-SHA2-20-256 signing ─────────────────────────────────────────────
+
+	function _signXMSS(claim, secret, existing) {
+		return Q.Promise.resolve(
+			import(Q.url("{{Q}}/js/crypto/xmss20.js"))
+		).then(function (xmss) {
+			return Q.Crypto.internalKeypair({
+				secret: secret,
+				format: "XMSS20"
+			}).then(function (kp) {
+				var signerKey = "data:key/xmss20;base64," + Q.Data.toBase64(kp.publicKey);
+
+				var keys = _toArray(existing.keys != null ? existing.keys : claim.key);
+				var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+
+				_ensureStringKeys(keys);
+				_ensureUniqueKeys(keys);
+				if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+
+				var state = _buildSortedState(keys, sigs);
+				var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+
+				return Q.Crypto.OpenClaim.canonicalize(tmp).then(function (canon) {
+					var canonBytes = new TextEncoder().encode(canon);
+
+					var xmssState = existing.xmssState;
+					if (!xmssState) {
+						throw new Error("Q.Crypto.OpenClaim.sign: XMSS20 requires existing.xmssState");
+					}
+
+					return xmss.sign(canonBytes, kp.privateKey, xmssState).then(function (sigBuf) {
+						var idx = state.keys.indexOf(signerKey);
+						state.signatures[idx] = Q.Data.toBase64(sigBuf instanceof Uint8Array ? sigBuf : new Uint8Array(sigBuf));
+						return Object.assign({}, claim, {
+							key: state.keys,
+							sig: state.signatures
+						});
+					});
+				});
+			});
+		});
 	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────────

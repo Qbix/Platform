@@ -82,6 +82,9 @@ function _normalizeFormat(fmt) {
         case 'eip712': case 'k256': return 'k256';
         case 'es256':  case 'p256': return 'p256';
         case 'ml-dsa-65': return 'ml-dsa-65';
+        case 'eddsa': case 'ed25519': return 'eddsa';
+        case 'sphincs128s': case 'sphincs+-sha2-128s': return 'sphincs128s';
+        case 'xmss20': case 'xmss-sha2-20-256': return 'xmss20';
         default: throw new Error('Q.Crypto: unsupported format: ' + fmt);
     }
 }
@@ -265,6 +268,97 @@ function _asyncInternalKeypairPQ(secret) {
     });
 }
 
+// ─── EdDSA (Ed25519) keypair ──────────────────────────────────────────────────
+
+function _asyncInternalKeypairEdDSA(secret) {
+    // HKDF-SHA256(secret, "q.crypto.eddsa.private-key") → 32-byte seed
+    var _salt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+    var seed  = Buffer.from(nodeCrypto.hkdfSync(
+        'sha256', secret, _salt, Buffer.from('q.crypto.eddsa.private-key', 'utf8'), 32
+    ));
+
+    // Derive Ed25519 public key from the 32-byte private seed
+    // RFC 8410 PKCS#8 DER wrapper for Ed25519 private key seed:
+    // SEQUENCE { INTEGER 0, SEQUENCE { OID 1.3.101.112 }, OCTET STRING { OCTET STRING <32 bytes> } }
+    var pkcs8Hdr = Buffer.from('302e020100300506032b657004220420', 'hex');
+    var privDer  = Buffer.concat([pkcs8Hdr, seed]);
+    var privObj  = nodeCrypto.createPrivateKey({ key: privDer, format: 'der', type: 'pkcs8' });
+    var pubObj   = nodeCrypto.createPublicKey(privObj);
+    // Export SPKI DER — Ed25519 SPKI is always 44 bytes; raw key is last 32 bytes
+    var spkiDer  = pubObj.export({ format: 'der', type: 'spki' });
+    var rawPub   = spkiDer.slice(spkiDer.length - 32); // last 32 bytes
+
+    return Promise.resolve({
+        format:     'eddsa',
+        hashAlg:    'sha512',
+        privateKey: seed,    // 32-byte seed (convention matching PHP/browser)
+        publicKey:  rawPub   // 32-byte raw public key
+    });
+}
+
+// ─── SPHINCS+-SHA2-128s async keypair ────────────────────────────────────────
+
+var _sphincsModule = null;
+
+function _asyncInternalKeypairSPHINCS(secret) {
+    var _salt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+    // SLH-DSA-SHA2-128s seed: 48 bytes split as SK_SEED(16) + SK_PRF(16) + PK_SEED(16)
+    var seed48 = Buffer.from(nodeCrypto.hkdfSync(
+        'sha256', secret, _salt, Buffer.from('q.crypto.sphincs128s.private-key', 'utf8'), 48
+    ));
+
+    var p;
+    if (_sphincsModule) {
+        p = Promise.resolve(_sphincsModule);
+    } else {
+        p = import('@noble/post-quantum/slh-dsa.js').then(function (mod) {
+            _sphincsModule = mod;
+            return mod;
+        });
+    }
+    return p.then(function (mod) {
+        var kp = mod.slh_dsa_sha2_128s.keygen(seed48);
+        return {
+            format:     'sphincs128s',
+            hashAlg:    'sha256',
+            privateKey: Buffer.from(kp.secretKey),  // 64 bytes
+            publicKey:  Buffer.from(kp.publicKey)   // 32 bytes
+        };
+    });
+}
+
+// ─── XMSS-SHA2-20-256 async keypair ─────────────────────────────────────────
+
+var _xmssKeypairModule = null;
+
+function _asyncInternalKeypairXMSS(secret) {
+    var _salt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+    // XMSS seed: 96 bytes = SK_SEED(32) + SK_PRF(32) + SEED(32)
+    var seed96 = Buffer.from(nodeCrypto.hkdfSync(
+        'sha256', secret, _salt, Buffer.from('q.crypto.xmss20.private-key', 'utf8'), 96
+    ));
+
+    var p;
+    if (_xmssKeypairModule) {
+        p = Promise.resolve(_xmssKeypairModule);
+    } else {
+        var _xmssPath = require('path').join(__dirname, 'xmss20.js');
+        p = import(_xmssPath).then(function (mod) {
+            _xmssKeypairModule = mod;
+            return mod;
+        });
+    }
+    return p.then(function (mod) {
+        var kp = mod.keygen(seed96);
+        return {
+            format:     'xmss20',
+            hashAlg:    'sha256',
+            privateKey: Buffer.from(kp.privateKey),  // 97 bytes
+            publicKey:  Buffer.from(kp.publicKey)    // 64 bytes
+        };
+    });
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Q.Crypto
 // ─────────────────────────────────────────────────────────────────────────────
@@ -282,25 +376,31 @@ var Crypto = module.exports = {};
  */
 Crypto.internalKeypair = function (options, callback) {
     var format = _normalizeFormat(options.format || 'ES256');
+    var secret = _toBuffer(options.secret);
+    var p;
 
-    // ML-DSA-65: async path — ESM-only @noble/post-quantum needs dynamic import
+    // Async paths — dynamic ESM imports or async derivation
     if (format === 'ml-dsa-65') {
-        var p = _asyncInternalKeypairPQ(_toBuffer(options.secret));
-        if (callback) { p.then(function (r) { callback(null, r); }).catch(callback); }
-        return p;
+        p = _asyncInternalKeypairPQ(secret);
+    } else if (format === 'eddsa') {
+        p = _asyncInternalKeypairEdDSA(secret);
+    } else if (format === 'sphincs128s') {
+        p = _asyncInternalKeypairSPHINCS(secret);
+    } else if (format === 'xmss20') {
+        p = _asyncInternalKeypairXMSS(secret);
+    } else {
+        try {
+            var result = _syncInternalKeypair(secret, format);
+            if (callback) { callback(null, result); }
+            return Promise.resolve(result);
+        } catch (e) {
+            if (callback) { callback(e); }
+            return Promise.reject(e);
+        }
     }
 
-    try {
-        var result = _syncInternalKeypair(
-            _toBuffer(options.secret),
-            format
-        );
-        if (callback) { callback(null, result); }
-        return Promise.resolve(result);
-    } catch (e) {
-        if (callback) { callback(e); }
-        return Promise.reject(e);
-    }
+    if (callback) { p.then(function (r) { callback(null, r); }).catch(callback); }
+    return p;
 };
 
 /**

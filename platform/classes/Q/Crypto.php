@@ -816,6 +816,74 @@ class Q_Crypto
             ];
         }
 
+        // -------------------------------------------------
+        // EdDSA / Ed25519
+        // Derivation: HKDF-SHA256(secret, "q.crypto.eddsa.private-key") → 32-byte seed
+        // -------------------------------------------------
+        if ($format === 'eddsa') {
+
+            $seed = Q_Data::derive(
+                $secret,
+                'q.crypto.eddsa.private-key',
+                ['size' => 32]
+            );
+
+            // libsodium: derive public key from 32-byte seed
+            $combined  = sodium_crypto_sign_seed_keypair($seed);
+            $publicKey = sodium_crypto_sign_publickey($combined); // 32 bytes
+
+            return [
+                'format'     => 'EDDSA',
+                'hashAlg'    => 'sha512',
+                'privateKey' => $seed,      // 32-byte seed
+                'publicKey'  => $publicKey  // 32 bytes
+            ];
+        }
+
+        // -------------------------------------------------
+        // SPHINCS+-SHA2-128s
+        // Derivation: HKDF-SHA256(secret, "q.crypto.sphincs128s.private-key") → 48-byte seed
+        // -------------------------------------------------
+        if ($format === 'sphincs128s') {
+
+            $seed48 = Q_Data::derive(
+                $secret,
+                'q.crypto.sphincs128s.private-key',
+                ['size' => 48]
+            );
+
+            $kp = Q_Crypto_OpenClaim::keygenSphincS($seed48);
+
+            return [
+                'format'     => 'SPHINCS128S',
+                'hashAlg'    => 'sha256',
+                'privateKey' => $kp['privateKey'],  // 96 bytes (SK‖PK per noble)
+                'publicKey'  => $kp['publicKey']    // 32 bytes
+            ];
+        }
+
+        // -------------------------------------------------
+        // XMSS-SHA2-20-256
+        // Derivation: HKDF-SHA256(secret, "q.crypto.xmss20.private-key") → 96-byte seed
+        // -------------------------------------------------
+        if ($format === 'xmss20') {
+
+            $seed96 = Q_Data::derive(
+                $secret,
+                'q.crypto.xmss20.private-key',
+                ['size' => 96]
+            );
+
+            $kp = Q_Crypto_XMSS20::keygen($seed96);
+
+            return [
+                'format'     => 'XMSS20',
+                'hashAlg'    => 'sha256',
+                'privateKey' => $kp['privateKey'],  // 97 bytes
+                'publicKey'  => $kp['publicKey']    // 64 bytes
+            ];
+        }
+
         throw new Exception("Unsupported format: {$format}");
     }
 
@@ -830,6 +898,15 @@ class Q_Crypto
                 return 'p256';
             case 'ml-dsa-65':
                 return 'ml-dsa-65';
+            case 'eddsa':
+            case 'ed25519':
+                return 'eddsa';
+            case 'sphincs128s':
+            case 'sphincs+-sha2-128s':
+                return 'sphincs128s';
+            case 'xmss20':
+            case 'xmss-sha2-20-256':
+                return 'xmss20';
             default:
                 throw new Exception("Unsupported format: $format");
         }

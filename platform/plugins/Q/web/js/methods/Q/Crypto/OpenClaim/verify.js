@@ -156,6 +156,68 @@ Q.exports(function (Q) {
 			});
 		}
 
+		// ── EdDSA (Ed25519) ───────────────────────────────────────────────────
+		if (fmt === "EDDSA") {
+			var edRawPk = ko.value instanceof Uint8Array
+				? ko.value
+				: Q.Data.fromBase64(String(ko.value));
+
+			return crypto.subtle.importKey(
+				"raw",
+				edRawPk,
+				{ name: "Ed25519" },
+				false,
+				["verify"]
+			).then(function (edPubCryptoKey) {
+				var edSigBytes = Q.Data.fromBase64(sig);
+				return crypto.subtle.verify(
+					{ name: "Ed25519" },
+					edPubCryptoKey,
+					edSigBytes,
+					data
+				);
+			}).then(function (ok) {
+				if (ok) { return true; }
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			}).catch(function () {
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			});
+		}
+
+		// ── SPHINCS+-SHA2-128s ────────────────────────────────────────────────
+		if (fmt === "SPHINCS128S") {
+			return Q.Promise.resolve(
+				import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"))
+			).then(function (pq) {
+				var sigBytes = Q.Data.fromBase64(sig);
+				var pk = ko.value instanceof Uint8Array
+					? ko.value
+					: Q.Data.fromBase64(String(ko.value));
+				var ok = pq.slh_dsa_sha2_128s.verify(sigBytes, data, pk);
+				if (ok) { return true; }
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			}).catch(function () {
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			});
+		}
+
+		// ── XMSS-SHA2-20-256 ─────────────────────────────────────────────────
+		if (fmt === "XMSS20") {
+			return Q.Promise.resolve(
+				import(Q.url("{{Q}}/js/crypto/xmss20.js"))
+			).then(function (xmss) {
+				var sigBytes = Q.Data.fromBase64(sig);
+				var pk = ko.value instanceof Uint8Array
+					? ko.value
+					: Q.Data.fromBase64(String(ko.value));
+				var ok = xmss.verify(sigBytes, data, pk);
+				if (ok) { return true; }
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			}).catch(function () {
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			});
+		}
+
 		// Unknown format — skip
 		return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
 	}
