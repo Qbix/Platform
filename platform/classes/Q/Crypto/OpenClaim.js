@@ -84,7 +84,7 @@ function _getMlDsa() {
     return _mlDsaPromise;
 }
 
-// ── SPHINCS+-SHA2-128s via child process (sphincs-helper.js) ─────────────────
+// ── SLH-DSA-SHA2-128s via child process (sphincs-helper.js) ─────────────────
 
 var _sphincsHelperPath = path.join(__dirname, 'sphincs-helper.js');
 
@@ -305,6 +305,9 @@ OpenClaim.canonicalize = function (claim) {
  *
  * Pass existing = { keys, signatures } for multisig.
  *
+ * Use SLH-DSA-128S for SLH-DSA-SHA2-128s (SPHINCS+) signatures.
+ * The existing data:key/sphincs128s URI is retained for claim compatibility.
+ *
  * @method sign
  * @param  {Object}            claim
  * @param  {Buffer|Uint8Array} secret      Raw binary secret (32 bytes)
@@ -358,9 +361,9 @@ OpenClaim.sign = function (claim, secret, existing, callback) {
                 return;
             }
 
-            // ── SPHINCS+-SHA2-128s ────────────────────────────────────────────
-            if (fmt === 'SPHINCS128S') {
-                Q.Crypto.internalKeypair({ secret: secret, format: 'SPHINCS128S' }).then(function (kp) {
+            // ── SLH-DSA-SHA2-128s ────────────────────────────────────────────
+            if (['SLH-DSA-128S', 'SLH-DSA-SHA2-128S', 'SPHINCS128S', 'SPHINCS+-SHA2-128S'].indexOf(fmt) >= 0) {
+                Q.Crypto.internalKeypair({ secret: secret, format: 'SLH-DSA-128S' }).then(function (kp) {
                     try {
                         var signerKey = _sphincsPublicKeyToKeyString(kp.publicKey);
 
@@ -659,7 +662,7 @@ OpenClaim.verify = function (claim, policy, callback) {
                             continue;
                         }
 
-                        // ── SPHINCS+-SHA2-128s ────────────────────────────
+                        // ── SLH-DSA-SHA2-128s ────────────────────────────
                         if (fmt === 'SPHINCS128S') {
                             (function (pkValue) {
                                 _sphincsOp('verify', {
@@ -671,13 +674,13 @@ OpenClaim.verify = function (claim, policy, callback) {
                                 }).then(function (result) {
                                     if (result && result.ok) { valid++; }
                                     else {
-                                        Q.log('Q.Crypto.OpenClaim.verify: SPHINCS+ check returned false for key ' + k);
+                                        Q.log('Q.Crypto.OpenClaim.verify: SLH-DSA-SHA2-128s check returned false for key ' + k);
                                     }
                                     if (--pending === 0) {
                                         resolve(valid >= _parsePolicy(policy, state.keys.length));
                                     }
                                 }).catch(function (e) {
-                                    Q.log('Q.Crypto.OpenClaim.verify: SPHINCS+ check threw for key ' + k + ': ' + e.message);
+                                    Q.log('Q.Crypto.OpenClaim.verify: SLH-DSA-SHA2-128s check threw for key ' + k + ': ' + e.message);
                                     if (--pending === 0) {
                                         resolve(valid >= _parsePolicy(policy, state.keys.length));
                                     }

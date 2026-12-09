@@ -158,7 +158,7 @@ Q.exports(function (Q) {
 		}
 
 		// ── All other formats: delegate to Q.Crypto.verifyRaw ────────────
-		// EdDSA, ML-DSA-65, SPHINCS128S, XMSS20
+		// EdDSA, ML-DSA-65, SLH-DSA-128S, XMSS20
 		var sigBytes = Q.Data.fromBase64(sig);
 		var pk = ko.value instanceof Uint8Array
 			? ko.value

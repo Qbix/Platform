@@ -83,7 +83,10 @@ function _normalizeFormat(fmt) {
         case 'es256':  case 'p256': return 'p256';
         case 'ml-dsa-65': return 'ml-dsa-65';
         case 'eddsa': case 'ed25519': return 'eddsa';
-        case 'sphincs128s': case 'sphincs+-sha2-128s': return 'sphincs128s';
+        case 'slh-dsa-128s':
+        case 'slh-dsa-sha2-128s':
+        case 'sphincs128s':
+        case 'sphincs+-sha2-128s': return 'sphincs128s';
         case 'xmss20': case 'xmss-sha2-20-256': return 'xmss20';
         default: throw new Error('Q.Crypto: unsupported format: ' + fmt);
     }
@@ -296,7 +299,7 @@ function _asyncInternalKeypairEdDSA(secret) {
     });
 }
 
-// ─── SPHINCS+-SHA2-128s async keypair ────────────────────────────────────────
+// ─── SLH-DSA-SHA2-128s async keypair ────────────────────────────────────────
 
 var _sphincsModule = null;
 

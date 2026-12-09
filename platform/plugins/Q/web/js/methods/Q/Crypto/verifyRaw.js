@@ -7,7 +7,7 @@ Q.exports(function (Q) {
 	 * (typed messages) and Q.Crypto.OpenClaim.verify() (OCP claims)
 	 * can delegate here for the actual cryptographic verification.
 	 *
-	 * Supported formats: ES256, ES384, EDDSA, ML-DSA-65, SPHINCS128S, XMSS20.
+	 * Supported formats: ES256, ES384, EDDSA, ML-DSA-65, SLH-DSA-128S, XMSS20.
 	 *
 	 * @static
 	 * @method verifyRaw
@@ -95,8 +95,8 @@ Q.exports(function (Q) {
 					return;
 				}
 
-				/* ── SPHINCS+-SHA2-128s ── */
-				if (format === "SPHINCS128S") {
+				/* ── SLH-DSA-SHA2-128s ── */
+				if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
 					const pq = await import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"));
 					resolve(pq.slh_dsa_sha2_128s.verify(
 						new Uint8Array(sig),

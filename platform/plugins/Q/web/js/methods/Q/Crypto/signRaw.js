@@ -7,7 +7,7 @@ Q.exports(function (Q) {
 	 * (typed messages) and Q.Crypto.OpenClaim.sign() (OCP claims)
 	 * delegate here for the actual cryptographic signing.
 	 *
-	 * Supported formats: ES256, ES384, EDDSA, ML-DSA-65, SPHINCS128S, XMSS20.
+	 * Supported formats: ES256, ES384, EDDSA, ML-DSA-65, SLH-DSA-128S, XMSS20.
 	 * EIP712 is NOT supported here (it requires typed-data encoding);
 	 * use Q.Crypto.sign() for EIP712.
 	 *
@@ -107,8 +107,8 @@ Q.exports(function (Q) {
 					return;
 				}
 
-				/* ── SPHINCS+-SHA2-128s ── */
-				if (format === "SPHINCS128S") {
+				/* ── SLH-DSA-SHA2-128s ── */
+				if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
 					const pq = await import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"));
 					const sigRaw = pq.slh_dsa_sha2_128s.sign(
 						new Uint8Array(data), new Uint8Array(kp.privateKey)

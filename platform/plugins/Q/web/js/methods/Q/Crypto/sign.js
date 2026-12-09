@@ -12,7 +12,7 @@ Q.exports(function (Q) {
 	 * - "EIP712"     → secp256k1 + keccak256 (Ethereum-style, full EIP-712 encoding)
 	 * - "EDDSA"      → Ed25519 (signs canonical bytes directly)
 	 * - "ML-DSA-65"  → FIPS 204 post-quantum (signs canonical bytes directly)
-	 * - "SPHINCS128S"→ SPHINCS+-SHA2-128s post-quantum (signs canonical bytes directly)
+	 * - "SLH-DSA-128S" → stateless post-quantum (signs canonical bytes directly)
 	 * - "XMSS20"     → XMSS-SHA2-20-256 (stateful, signs canonical bytes directly)
 	 *
 	 * SECURITY PROPERTIES:
@@ -135,6 +135,7 @@ Q.exports(function (Q) {
 				 * ES256 (P-256 + SHA-256)
 				 * ================================================= */
 
+				if (format === "ES256") {
 				// Canonical JSON payload — must match Q_Crypto::sign() in PHP exactly.
 				// Q.Data.canonicalize() (RFC 8785 / JCS, byte-identical across
 				// browser/Node/PHP) is the only function in this codebase that
@@ -324,9 +325,9 @@ Q.exports(function (Q) {
 			}
 
 			/* =================================================
-			 * SPHINCS+-SHA2-128s (post-quantum, stateless)
+			 * SLH-DSA-SHA2-128s (post-quantum, stateless)
 			 * ================================================= */
-			if (format === "SPHINCS128S") {
+			if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
 
 				const pq = await import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"));
 

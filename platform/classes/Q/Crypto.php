@@ -25,7 +25,7 @@ class Q_Crypto
      * - "EIP712" / "k256"  → secp256k1 + keccak256 (Ethereum-style)
      * - "EDDSA"            → Ed25519 (signs canonical bytes directly)
      * - "ML-DSA-65"        → FIPS 204 post-quantum
-     * - "SPHINCS128S"      → SPHINCS+-SHA2-128s post-quantum
+     * - "SLH-DSA-128S" → SLH-DSA-SHA2-128s (SPHINCS+)
      * - "XMSS20"           → XMSS-SHA2-20-256 (stateful)
      *
      * SECURITY PROPERTIES:
@@ -402,7 +402,7 @@ class Q_Crypto
             ];
         }
 
-        /* ── SPHINCS+-SHA2-128s ── */
+        /* ── SLH-DSA-SHA2-128s ── */
         if ($format === 'sphincs128s') {
             $r = Q_Crypto_OpenClaim::_sphincsNodeOp('sign', [
                 'msg' => base64_encode($canonical),
@@ -878,11 +878,11 @@ class Q_Crypto
         }
 
         /* =================================================
-         * SPHINCS+-SHA2-128s (post-quantum)
+         * SLH-DSA-SHA2-128s (post-quantum)
          * ================================================= */
         if ($format === 'sphincs128s') {
             if (empty($options['publicKey']) || !is_string($options['publicKey'])) {
-                throw new Exception("sphincs128s verify requires publicKey (binary)");
+                throw new Exception("SLH-DSA-SHA2-128s verify requires publicKey (binary)");
             }
 
             $payload = [
@@ -1304,7 +1304,7 @@ class Q_Crypto
         }
 
         // -------------------------------------------------
-        // SPHINCS+-SHA2-128s
+        // SLH-DSA-SHA2-128s
         // Derivation: HKDF-SHA256(secret, "q.crypto.sphincs128s.private-key") → 48-byte seed
         // -------------------------------------------------
         if ($format === 'sphincs128s') {
@@ -1367,6 +1367,8 @@ class Q_Crypto
             case 'eddsa':
             case 'ed25519':
                 return 'eddsa';
+            case 'slh-dsa-128s':
+            case 'slh-dsa-sha2-128s':
             case 'sphincs128s':
             case 'sphincs+-sha2-128s':
                 return 'sphincs128s';
