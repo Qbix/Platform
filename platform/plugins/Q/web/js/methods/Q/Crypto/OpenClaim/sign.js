@@ -23,6 +23,9 @@ Q.exports(function (Q) {
 	 * ones in a multisig claim without disturbing them.
 	 *
 	 * @static
+	 * Use SLH-DSA-128S for SLH-DSA-SHA2-128s (SPHINCS+) signatures.
+	 * The existing data:key/sphincs128s URI is retained for claim compatibility.
+	 *
 	 * @method sign
 	 *
 	 * @param  {Object}     claim             OCP claim object
@@ -95,7 +98,7 @@ Q.exports(function (Q) {
 		if (format === "EDDSA") {
 			return Q.Promise.resolve("data:key/eddsa;base64," + Q.Data.toBase64(publicKey));
 		}
-		if (format === "SPHINCS128S") {
+		if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
 			return Q.Promise.resolve("data:key/sphincs128s;base64," + Q.Data.toBase64(publicKey));
 		}
 		if (format === "XMSS20") {

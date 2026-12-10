@@ -9,7 +9,7 @@ Q.exports(function (Q) {
 	 * - "EIP712"      → secp256k1 + keccak256 (Ethereum-style)
 	 * - "EDDSA"       → Ed25519 (verifies against canonical bytes)
 	 * - "ML-DSA-65"   → FIPS 204 post-quantum
-	 * - "SPHINCS128S" → SPHINCS+-SHA2-128s post-quantum
+	 * - "SLH-DSA-128S" → stateless post-quantum
 	 * - "XMSS20"      → XMSS-SHA2-20-256
 	 *
 	 * Always returns a boolean (via promise).
@@ -356,12 +356,12 @@ Q.exports(function (Q) {
 			}
 
 			/* =================================================
-			 * SPHINCS+-SHA2-128s (post-quantum)
+			 * SLH-DSA-SHA2-128s (post-quantum)
 			 * ================================================= */
-			if (format === "SPHINCS128S") {
+			if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
 
 				if (!(options.publicKey instanceof Uint8Array)) {
-					throw new Error("SPHINCS128S verify requires publicKey (Uint8Array)");
+					throw new Error("SLH-DSA-SHA2-128s verify requires publicKey (Uint8Array)");
 				}
 
 				const pq = await import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"));

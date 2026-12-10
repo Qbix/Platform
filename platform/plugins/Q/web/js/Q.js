@@ -14151,6 +14151,25 @@ var _connectSocketNS = root.a = Q.getter(function(ns, url, callback, options) {
 });
 
 /**
+ * Checks whether the Socket.IO namespace is currently connected to a node.
+ * @static
+ * @method isConnected
+ * @param {String} [ns="/Q"] The socket.io namespace
+ * @param {String} [url] The node URL, defaulting to Q.nodeUrl()
+ * @return {Boolean}
+ */
+Q.Socket.isConnected = function _Q_Socket_isConnected(ns, url) {
+	if (url == undefined) {
+		url = Q.nodeUrl();
+	}
+	if (!url) {
+		return false;
+	}
+	var qs = Q.Socket.get(ns || '/Q', Q.url(url));
+	return !!(qs && qs.socket && qs.socket.connected);
+};
+
+/**
  * Connects a socket, and stores it in the list of connected sockets
  * @static
  * @method connect

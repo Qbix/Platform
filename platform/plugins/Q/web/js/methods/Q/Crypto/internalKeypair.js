@@ -260,9 +260,9 @@ Q.exports(function (Q) {
 				}
 
 				// -------------------------------------------------
-				// SPHINCS+-SHA2-128s
+				// SLH-DSA-SHA2-128s
 				// -------------------------------------------------
-				if (format === "SPHINCS128S") {
+				if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
 
 					const pq = await import(
 						Q.url("{{Q}}/js/crypto/pq/slh-dsa.js")
@@ -280,7 +280,7 @@ Q.exports(function (Q) {
 					resolve({
 						format:     "sphincs128s",
 						hashAlg:    "sha256",
-						privateKey: kp.secretKey,  // Uint8Array(96) — SK‖PK
+						privateKey: kp.secretKey,  // Uint8Array(64) — SK‖PK
 						publicKey:  kp.publicKey   // Uint8Array(32)
 					});
 

@@ -172,6 +172,9 @@ class Q_Crypto_OpenClaim
      *
      * Pass $existing = ['keys'=>[], 'signatures'=>[]] for multisig.
      *
+     * Use SLH-DSA-128S for SLH-DSA-SHA2-128s (SPHINCS+) signatures.
+     * The existing data:key/sphincs128s URI is retained for claim compatibility.
+     *
      * @method sign
      * @static
      * @param  array  $claim
@@ -234,7 +237,7 @@ class Q_Crypto_OpenClaim
         if ($fmt === 'EDDSA') {
             return 'data:key/eddsa;base64,' . base64_encode($publicKey);
         }
-        if ($fmt === 'SPHINCS128S') {
+        if (in_array($fmt, ['SLH-DSA-128S', 'SLH-DSA-SHA2-128S', 'SPHINCS128S', 'SPHINCS+-SHA2-128S'], true)) {
             return 'data:key/sphincs128s;base64,' . base64_encode($publicKey);
         }
         if ($fmt === 'XMSS20') {
@@ -495,7 +498,7 @@ class Q_Crypto_OpenClaim
         return 'data:key/es384;base64,' . base64_encode($spki);
     }
 
-    // ─── SPHINCS+ subprocess delegation ──────────────────────────────────────
+    // ─── SLH-DSA subprocess delegation ──────────────────────────────────────
 
     /**
      * Find the sphincs-helper.js script alongside this file (or in the
@@ -514,13 +517,14 @@ class Q_Crypto_OpenClaim
     }
 
     /**
-     * Run a SPHINCS+ operation via Node subprocess.
+     * Run an SLH-DSA operation via Node subprocess.
      *
      * @param  string $op    'keygen'|'sign'|'verify'
      * @param  array  $data  Payload (all binary values must be base64-encoded)
-     * @return mixed         Decoded result (base64 string for keygen/sign, bool for verify)
+     * @return mixed         Decoded helper response
+     * @internal Called by Q_Crypto.
      */
-    private static function _sphincsNodeOp(string $op, array $data): mixed
+    public static function _sphincsNodeOp(string $op, array $data): mixed
     {
         $helper  = self::_sphincsHelperPath();
         $input   = json_encode(array_merge(['op' => $op], $data));
@@ -551,9 +555,10 @@ class Q_Crypto_OpenClaim
     }
 
     /**
-     * Verify a SPHINCS+ signature via Node subprocess.
+     * Verify an SLH-DSA signature via Node subprocess.
+     * @internal Called by Q_Crypto.
      */
-    private static function _sphincsNodeVerify(string $sigB64, string $msg, string $pk): bool
+    public static function _sphincsNodeVerify(string $sigB64, string $msg, string $pk): bool
     {
         // helper expects { sig: base64, msg: base64, pk: base64 } and returns { ok: bool }
         $result = self::_sphincsNodeOp('verify', [
@@ -582,14 +587,14 @@ class Q_Crypto_OpenClaim
     }
 
     /**
-     * Generate a SPHINCS+-SHA2-128s keypair from a seed via Node.
+     * Generate a SLH-DSA-SHA2-128s keypair from a seed via Node.
      * SLH-DSA-SHA2-128s requires exactly 48 bytes (SK_SEED‖SK_PRF‖PK_SEED, 16 each).
      * If $seed is longer the first 48 bytes are used; if shorter an exception is thrown.
      * Returns ['publicKey' => 32 bytes, 'privateKey' => 96 bytes (SK‖PK)].
      */
     public static function keygenSphincS(string $seed): array
     {
-        if (strlen($seed) < 48) throw new \Exception('SPHINCS+ keygen: seed must be at least 48 bytes');
+        if (strlen($seed) < 48) throw new \Exception('SLH-DSA-SHA2-128s keygen: seed must be at least 48 bytes');
         $seed48 = substr($seed, 0, 48);
         $result = self::_sphincsNodeOp('keygen', ['seed' => base64_encode($seed48)]);
         // helper returns { publicKey, secretKey }

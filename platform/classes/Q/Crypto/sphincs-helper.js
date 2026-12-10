@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * sphincs-helper.js — SPHINCS+-SHA2-128s helper for PHP subprocess calls.
+ * sphincs-helper.js — SLH-DSA-SHA2-128s helper for PHP subprocess calls.
  *
- * PHP Q_SPHINCS128s::_callHelper() pipes JSON to stdin and reads JSON from stdout.
+ * PHP Q_Crypto_OpenClaim::_sphincsNodeOp() pipes JSON to stdin and reads JSON from stdout.
  * Input:  { op: 'keygen'|'sign'|'verify', ...args }
  * Output: { publicKey, secretKey } | { sig } | { ok }
  *
