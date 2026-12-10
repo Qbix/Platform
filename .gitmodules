@@ -73,3 +73,9 @@
 [submodule "platform/Q/plugins/Communications"]
 	path = platform/Q/plugins/Communications
 	url = https://github.com/Qbix/Communications
+[submodule "platform/plugins/Facebook"]
+	path = platform/plugins/Facebook
+	url = https://github.com/Qbix/Facebook.git
+[submodule "platform/plugins/Instagram"]
+	path = platform/plugins/Instagram
+	url = https://github.com/Qbix/Instagram.git
