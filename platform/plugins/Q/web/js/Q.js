@@ -14159,7 +14159,7 @@ var _connectSocketNS = root.a = Q.getter(function(ns, url, callback, options) {
  * @return {Boolean}
  */
 Q.Socket.isConnected = function _Q_Socket_isConnected(ns, url) {
-	if (url === undefined) {
+	if (url == undefined) {
 		url = Q.nodeUrl();
 	}
 	if (!url) {
