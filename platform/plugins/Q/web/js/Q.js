@@ -18082,7 +18082,10 @@ Q.Text.addFor(
 );
 
 Q.Tool.define({
-	"Q/inplace": "{{Q}}/js/tools/inplace.js",
+	"Q/inplace": {
+		js: "{{Q}}/js/tools/inplace.js",
+		css: "{{Q}}/css/tools/inplace.css"
+	},
 	"Q/tabs": {
 		js: "{{Q}}/js/tools/tabs.js",
 		css: "{{Q}}/css/tools/tabs.css"

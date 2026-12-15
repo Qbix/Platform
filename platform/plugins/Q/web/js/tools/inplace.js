@@ -39,9 +39,7 @@ Q.Tool.define("Q/inplace", function (options) {
 	if (container.length) {
 		return _Q_inplace_tool_constructor.call(tool, this.element, state);
 	}
-	
-	Q.addStylesheet('{{Q}}/css/tools/inplace.css');
-	
+
 	// if activated with JS should have following options:
 	//	- action: required. the form action to save tool value
 	//	- name: required. the name for input field
@@ -174,10 +172,9 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 		if (!$te.is(':visible')) {
 			return setTimeout(_waitUntilVisible, state.timing.waitingInterval);
 		}
-		tool.$('.Q_inplace_tool_editbuttons').css({ 
-			'margin-top': static_span.outerHeight() + 'px',
-			'line-height': '1px'
-		});
+		tool.$('.Q_inplace_tool_editbuttons').css(
+			'margin-top', static_span.outerHeight() + 'px'
+		);
 		fieldinput.plugin('Q/placeholders', function () {
 			fieldinput.plugin('Q/autogrow', {
 				maxWidth: state.maxWidth || maxWidth,
@@ -313,7 +310,8 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 			fieldinput.trigger('autogrowCheck');
 		}
 		_updateSaveButton();
-		undermessage.empty().css('display', 'none').addClass('Q_error');
+		undermessage.empty().addClass('Q_error');
+		container_span.removeAttr('data-undermessage');
 		focusedOn = 'fieldinput';
 		fieldinput.focus();
 		var selStart = 0;
@@ -349,9 +347,8 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 				return false;
 			}
 		}
-		undermessage.html(throbber_img)
-			.css('display', 'block')
-			.removeClass('Q_error');
+		undermessage.html(throbber_img).removeClass('Q_error');
+		container_span.attr('data-undermessage', 'true');
 		focusedOn = 'fieldinput';
 		var method = state.method || (form.length && form.attr('method')) || 'post';
 		var url = form.attr('action');
@@ -406,13 +403,8 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 	function onSaveErrors (message) {
 		alert(message);
 		fieldinput.focus();
-		undermessage.css('display', 'none');
+		container_span.removeAttr('data-undermessage');
 		_restoreZ();
-		/*
-			.html(message)
-			.css('whiteSpace', 'nowrap')
-			.css('bottom', (-undermessage.height()-3)+'px');
-		*/
 	};
 	function onSaveSuccess (response) {
 		var newval = fieldinput.val();
@@ -434,7 +426,8 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 		}
 		_adjustButtonLayout();
 		static_span.attr('title', state.placeholder);
-		undermessage.empty().css('display', 'none').addClass('Q_error');
+		undermessage.empty().addClass('Q_error');
+		container_span.removeAttr('data-undermessage').removeAttr('data-dirty');
 		tool.restoreActions();
 		fieldinput.blur();
 		container_span.removeClass('Q_editing')
@@ -463,7 +456,8 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 		fieldinput.blur();
 		focusedOn = null;
 		tool.restoreActions();
-		container_span.removeClass('Q_editing')
+		container_span.removeAttr('data-undermessage').removeAttr('data-dirty')
+			.removeClass('Q_editing')
 			.removeClass('Q_discouragePointerEvents');
 		_finishedEditing(container_span);
 		_hideEditButtons();
@@ -502,30 +496,23 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 	function _editButtons() {
 		if (Q.info.isTouchscreen) {
 			if (!state.editOnClick || state.showEditButtons) {
-				$('.Q_inplace_tool_editbuttons', $te).css({ 
-					'margin-top': static_span.outerHeight() + 'px',
-					'line-height': '1px',
-					'display': 'inline'
-				});
+				container_span.attr('data-editbuttons', 'true');
+				tool.$('.Q_inplace_tool_editbuttons').css(
+					'margin-top', static_span.outerHeight() + 'px'
+				);
 			}
 		} else {
 			container_span.mouseover(function() {
 				container_span.addClass('Q_hover');
-				$('.Q_inplace_tool_editbuttons', $te).css({ 
-					'margin-top': static_span.outerHeight() + 'px',
-					'line-height': '1px',
-					'display': 'inline'
-				});
-			}).mouseout(function () {
-				$('.Q_inplace_tool_editbuttons', $te).css({ 
-					'display': 'none'
-				});
+				tool.$('.Q_inplace_tool_editbuttons').css(
+					'margin-top', static_span.outerHeight() + 'px'
+				);
 			});
 		}
 	}
 	function _hideEditButtons() {
 		if (!Q.info.isTouchscreen) {
-			$('.Q_inplace_tool_editbuttons', container_span).css('display', 'none');
+			container_span.removeClass('Q_hover');
 		}
 	}
 	function _adjustButtonLayout() {
@@ -633,10 +620,11 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 		event.stopPropagation();
 	});
 	function _updateSaveButton() {
-		save_button.css('display', (fieldinput.val() == previousValue)
-			? 'none' 
-			: 'inline'
-		);
+		if (fieldinput.val() == previousValue) {
+			container_span.removeAttr('data-dirty');
+		} else {
+			container_span.attr('data-dirty', 'true');
+		}
 	}
 }
 
@@ -662,7 +650,7 @@ var _stateKey_position = 'Q/inplace position';
 var _stateKey_editing = 'Q/inplace Q_editing';
 
 Q.Template.set('Q/inplace/tool', 
-"<div class='Q_inplace_tool_container {{classes}}' style='position: relative;'>"
+"<div class='Q_inplace_tool_container {{classes}}'>"
 +	"<div class='Q_inplace_tool_editbuttons'>"
 +		"<button class='Q_inplace_tool_edit basic16 basic16_edit'>Edit</button>"
 +	"</div>"
