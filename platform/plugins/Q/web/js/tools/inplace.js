@@ -287,13 +287,18 @@ function _Q_inplace_tool_constructor(element, options, staticHtml) {
 		} else if (fieldinput.is('textarea')) {
 			field_height = Math.max(field_height, 10);
 		}
-		fieldinput.css({
+		var fieldCss = {
 			fontSize: static_span.css('fontSize'),
 			fontFamily: static_span.css('fontFamily'),
 			fontWeight: static_span.css('fontWeight'),
-			letterSpacing: static_span.css('letterSpacing'),
-			width: field_width + 'px'
-		});
+			letterSpacing: static_span.css('letterSpacing')
+		};
+		// Textarea min-width comes from placeholder via Q/autogrow,
+		// not from short static content width.
+		if (!fieldinput.is('textarea')) {
+			fieldCss.width = field_width + 'px';
+		}
+		fieldinput.css(fieldCss);
 
 		tool.hideActions();
 		
