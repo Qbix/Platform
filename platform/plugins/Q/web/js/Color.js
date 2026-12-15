@@ -290,6 +290,30 @@ Q.Color.between = function(startColor, endColor, fraction) {
     ));
 };
 /**
+ * Prefer theme-color meta matching the current color scheme (media attribute).
+ * @method _themeColorMeta
+ * @static
+ * @private
+ * @return {HTMLMetaElement|null}
+ */
+Q.Color._themeColorMeta = function () {
+    var metas = document.querySelectorAll('meta[name="theme-color"]');
+    var fallback = null;
+    var i, meta, media;
+    for (i = 0; i < metas.length; i++) {
+        meta = metas[i];
+        media = meta.getAttribute('media');
+        if (!media) {
+            fallback = fallback || meta;
+            continue;
+        }
+        if (window.matchMedia && window.matchMedia(media).matches) {
+            return meta;
+        }
+    }
+    return fallback || metas[0] || null;
+};
+/**
  * Sets a new theme-color on the window
  * @method setWindowTheme
  * @static
@@ -301,7 +325,7 @@ Q.Color.setWindowTheme = function (color, skipBodyElement) {
     if (Q.Color.setWindowTheme.ignore) {
         return color;
     }
-    var meta = document.querySelector('meta[name="theme-color"]');
+    var meta = Q.Color._themeColorMeta();
     var prevColor = null;
     if (meta) {
         prevColor = meta.getAttribute('content');
@@ -310,12 +334,14 @@ Q.Color.setWindowTheme = function (color, skipBodyElement) {
         if (!meta) {
             meta = document.createElement('meta');
             meta.setAttribute('name', 'theme-color');
+            (document.head || document.documentElement).appendChild(meta);
         }
         meta.setAttribute('content', color);
     }
-    if (!skipBodyElement && Q.info.isMobile
-    && Q.info.browser && Q.info.browser.OS === 'ios') {
+    // iOS Safari (esp. 26+) tints the status bar from page/body background, not only theme-color
+    if (!skipBodyElement && Q.info.isMobile && Q.getObject("browser.OS", Q.info) === 'ios') {
         document.body.style.backgroundColor = color;
+        document.documentElement.style.backgroundColor = color;
     }
     return prevColor;
 };
@@ -323,15 +349,36 @@ Q.Color.setWindowTheme = function (color, skipBodyElement) {
  * Gets the current window theme color
  * @method getWindowTheme
  * @static
- * @param {String} color in any CSS format, such as "#aabbcc"
- * @return {String|null} the previous color, or null if it's missing
+ * @return {String|null} the theme color, or null if missing
  */
 Q.Color.getWindowTheme = function () {
-    var meta = document.querySelector('meta[name="theme-color"]');
+    var meta = Q.Color._themeColorMeta();
     return meta ? meta.getAttribute('content') : (
         document.body.computedStyle().backgroundColor || null
     );
 };
+/**
+ * Re-apply theme-color for the current light/dark scheme (iOS body/html tint).
+ * @method syncWindowTheme
+ * @static
+ */
+Q.Color.syncWindowTheme = function () {
+    var color = Q.Color.getWindowTheme();
+    if (color) {
+        Q.Color.setWindowTheme(color);
+    }
+};
+if (typeof window !== 'undefined' && window.matchMedia) {
+    try {
+        window.matchMedia('(prefers-color-scheme: dark)')
+            .addEventListener('change', function () {
+                Q.Color.syncWindowTheme();
+            });
+    } catch (e) {}
+}
+if (Q.info && Q.info.isMobile && Q.getObject("browser.OS", Q.info) === 'ios') {
+    Q.Color.syncWindowTheme();
+}
 /**
  * Generates 3 stable color components from a seed string
  * @method Q.Color.fromSeed
