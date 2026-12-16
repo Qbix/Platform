@@ -441,9 +441,9 @@ class Q_Links
 	 */
 	static function __callStatic ($name, $arguments)
 	{
-		$params = $arguments ? reset($arguments) : $arguments;
 		$method = Q_Config::get('Q', 'Links', $name, 'method', null);
 		if (!$method) {
+			$params = $arguments ? reset($arguments) : $arguments;
 			$template = Q_Config::expect('Q', 'Links', $name, 'pattern');
 			return Q::interpolate($template, $params);
 		}
@@ -451,7 +451,7 @@ class Q_Links
 			throw new Q_Exception_MissingFunction(array(
 				'function_name' => $method
 			));
-			return call_user_func($method, $params);
 		}
+		return call_user_func_array($method, $arguments);
 	}
 }
