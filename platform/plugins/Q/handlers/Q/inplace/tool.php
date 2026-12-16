@@ -64,7 +64,7 @@ function Q_inplace_tool($options)
 		: '<span class="Q_placeholder">'.Q_Html::text($placeholder).'</span>';
 
 return <<<EOT
-<div class='Q_inplace_tool_container $classes Q_inplace_$type' style="position: relative;">
+<div class='Q_inplace_tool_container $classes Q_inplace_$type'>
 	<div class='Q_inplace_tool_editbuttons'>
 		<button class='Q_inplace_tool_edit basic16 basic16_edit'>Edit</button>
 	</div>
