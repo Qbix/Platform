@@ -274,8 +274,12 @@ Q.Tool.define('Q/expandable', function (options) {
         }, state.animation.duration, state.animation.ease || "linear").onComplete.set(_proceed);
 
         function _proceed() {
-            $content[0].style.maxHeight = "0px";
+            // expand() / initial expanded state set inline display:block;
+            // without clearing it, CSS .Q_expandable_container { display:none }
+            // never applies again after Q_expanded is removed.
+            $content[0].style.removeProperty("max-height");
             $content[0].style.removeProperty("overflow");
+            $content[0].style.removeProperty("display");
 
             $h2.add($content).add($te)
                 .removeClass("Q_expanded Q_collapsing");
