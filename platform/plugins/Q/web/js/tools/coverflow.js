@@ -220,6 +220,12 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 
 		slider.addEventListener("pointerdown", function (e) {
 			if (slider._sortableLifted) return;
+			// A press on a control inside a cover (a button, a link, a field) is
+			// for that control. Capturing the pointer here would retarget its
+			// click to the list, so the control would never receive it.
+			if (e.target && e.target.closest && e.target.closest(
+				'button, a[href], input, textarea, select, label, [contenteditable], .Q_button'
+			)) return;
 			isDown = true;
 			slider.classList.add("active");
 			startX = e.pageX;
