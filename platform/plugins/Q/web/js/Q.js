@@ -14713,6 +14713,7 @@ Q.jQueryPluginPlugin = function _Q_jQueryPluginPlugin() {
 	 */
 	$.fn.plugin.load = function _jQuery_fn_load(pluginNames, callback, options) {
 		var srcs = [];
+		var csss = [];
 		if (typeof pluginNames === 'string') {
 			pluginNames = [pluginNames];
 		}
@@ -14723,16 +14724,34 @@ Q.jQueryPluginPlugin = function _Q_jQueryPluginPlugin() {
 			results[pn] = pluginName;
 			if ($.fn[pn]) return;
 			var src = ($.fn.plugin[pn] || 'Q/plugins/' + parts[0] + '/js/fn/'+parts[1]+'.js');
-			if (typeof src === 'string') {
+			if (Q.isPlainObject(src)) {
+				if (src.js) {
+					srcs.push(src.js);
+				}
+				if (src.css) {
+					csss = csss.concat(src.css);
+				}
+			} else if (typeof src === 'string') {
 				srcs.push(src);
 			}
 		});
-		Q.addScript(srcs, function _jQuery_plugin_script_loaded() {
+		var pipe = Q.pipe();
+		var waitFor = ['js'];
+		Q.addScript(srcs, pipe.fill('js'), options);
+		if (csss.length) {
+			waitFor.push('css');
+			var slotName = '';
+			if (pluginNames[0] && typeof pluginNames[0] === 'string') {
+				slotName = pluginNames[0].split('/')[0] || '';
+			}
+			Q.addStylesheet(csss, null, pipe.fill('css'), {slotName: slotName});
+		}
+		pipe.add(waitFor, 1, function _jQuery_plugin_script_loaded() {
 			for (var pn in results) {
 				results[pn] = $.fn[pn] || $.fn[ results[pn] ];
 			}
 			Q.handle(callback, root, [results]);
-		}, options);
+		}).run();
 		return false;
 	};
 	/**
@@ -18063,7 +18082,10 @@ Q.Text.addFor(
 );
 
 Q.Tool.define({
-	"Q/inplace": "{{Q}}/js/tools/inplace.js",
+	"Q/inplace": {
+		js: "{{Q}}/js/tools/inplace.js",
+		css: "{{Q}}/css/tools/inplace.css"
+	},
 	"Q/tabs": {
 		js: "{{Q}}/js/tools/tabs.js",
 		css: "{{Q}}/css/tools/tabs.css"
@@ -18144,7 +18166,10 @@ Q.Tool.define({
 Q.Tool.jQuery({
 	"Q/placeholders": "{{Q}}/js/fn/placeholders.js",
 	"Q/textfill": "{{Q}}/js/fn/textfill.js",
-	"Q/autogrow": "{{Q}}/js/fn/autogrow.js",
+	"Q/autogrow": {
+		js: "{{Q}}/js/fn/autogrow.js",
+		css: "{{Q}}/css/fn/autogrow.css"
+	},
 	"Q/dialog": "{{Q}}/js/fn/dialog.js",
 	"Q/flip": {
 		js: "{{Q}}/js/fn/flip.js",

@@ -477,7 +477,7 @@ Q.Tool.define("Q/columns", function(options) {
 
 		$div.attr('data-index', index).addClass('Q_column_'+index);
 		if (o.name) {
-			var n = Q.normalize(o.name, null, null, null, true);
+			var n = Q.normalize(o.name, '_', null, null, true);
 			$div.attr('data-name', o.name)
 				.addClass('Q_column_'+n);
 		}
