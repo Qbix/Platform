@@ -290,6 +290,107 @@ Q.Color.between = function(startColor, endColor, fraction) {
     ));
 };
 /**
+ * Convert RGB to HSB (a.k.a. HSV).
+ * @method rgbToHSB
+ * @static
+ * @param {Number} r 0..255
+ * @param {Number} g 0..255
+ * @param {Number} b 0..255
+ * @return {Object} { h: 0..360, s: 0..1, b: 0..1 }
+ */
+Q.Color.rgbToHSB = function (r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    var max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    var h = 0;
+    if (d !== 0) {
+        if (max === r) { h = ((g - b) / d) % 6; }
+        else if (max === g) { h = (b - r) / d + 2; }
+        else { h = (r - g) / d + 4; }
+        h *= 60;
+        if (h < 0) { h += 360; }
+    }
+    return { h: h, s: max === 0 ? 0 : d / max, b: max };
+};
+/**
+ * Convert HSB (a.k.a. HSV) to an [r, g, b] array, each 0..255.
+ * @method hsbToRGB
+ * @static
+ * @param {Number} h hue, wraps at 360
+ * @param {Number} s saturation 0..1
+ * @param {Number} b brightness/value 0..1
+ * @return {Array} [r, g, b]
+ */
+Q.Color.hsbToRGB = function (h, s, b) {
+    h = ((h % 360) + 360) % 360;
+    s = Math.max(0, Math.min(1, s));
+    b = Math.max(0, Math.min(1, b));
+    var c = b * s;
+    var x = c * (1 - Math.abs((h / 60) % 2 - 1));
+    var m = b - c;
+    var p;
+    if (h < 60) { p = [c, x, 0]; }
+    else if (h < 120) { p = [x, c, 0]; }
+    else if (h < 180) { p = [0, c, x]; }
+    else if (h < 240) { p = [0, x, c]; }
+    else if (h < 300) { p = [x, 0, c]; }
+    else { p = [c, 0, x]; }
+    return [(p[0] + m) * 255, (p[1] + m) * 255, (p[2] + m) * 255];
+};
+/**
+ * Adjust a color in HSB space and return it as "#rrggbb". Hue shifts additively
+ * (degrees), saturation and brightness scale by a multiplier, so one call can
+ * desaturate, dim, brighten, or rotate the hue of a base color.
+ * @method adjust
+ * @static
+ * @param {String|Q.Color|Array} color any form Q.Color accepts
+ * @param {Object} [changes]
+ *   @param {Number} [changes.hue=0] degrees added to the hue (wraps at 360)
+ *   @param {Number} [changes.saturation=1] multiplier on saturation
+ *   @param {Number} [changes.brightness=1] multiplier on brightness (value)
+ * @return {String} "#rrggbb"
+ */
+Q.Color.adjust = function (color, changes) {
+    changes = changes || {};
+    var c = (color instanceof Q.Color) ? color : new Q.Color(color);
+    var hsb = Q.Color.rgbToHSB(c.r, c.g, c.b);
+    var h = hsb.h + (changes.hue || 0);
+    var s = hsb.s * (changes.saturation == null ? 1 : changes.saturation);
+    var b = hsb.b * (changes.brightness == null ? 1 : changes.brightness);
+    var rgb = Q.Color.hsbToRGB(h, s, b);
+    return '#' + Q.Color.toHex(rgb[0], rgb[1], rgb[2]);
+};
+/**
+ * Washed-out variant of a color: remove a fraction of its saturation (and
+ * optionally lift its brightness toward white) so it reads as the inactive or
+ * placeholder version of itself.
+ * @method desaturate
+ * @static
+ * @param {String|Q.Color|Array} color
+ * @param {Number} [amount=0.5] fraction of saturation to remove, 0..1 (1 = gray)
+ * @param {Number} [lift=0] fraction to lift brightness toward 1, 0..1
+ * @return {String} "#rrggbb"
+ */
+Q.Color.desaturate = function (color, amount, lift) {
+    amount = (amount == null) ? 0.5 : amount;
+    var c = (color instanceof Q.Color) ? color : new Q.Color(color);
+    var hsb = Q.Color.rgbToHSB(c.r, c.g, c.b);
+    var s = hsb.s * (1 - Math.max(0, Math.min(1, amount)));
+    var b = hsb.b + (1 - hsb.b) * Math.max(0, Math.min(1, lift || 0));
+    var rgb = Q.Color.hsbToRGB(hsb.h, s, b);
+    return '#' + Q.Color.toHex(rgb[0], rgb[1], rgb[2]);
+};
+/**
+ * Rotate a color's hue by a number of degrees, returning "#rrggbb".
+ * @method shiftHue
+ * @static
+ * @param {String|Q.Color|Array} color
+ * @param {Number} degrees degrees to rotate (positive or negative)
+ * @return {String} "#rrggbb"
+ */
+Q.Color.shiftHue = function (color, degrees) {
+    return Q.Color.adjust(color, { hue: degrees || 0 });
+};
+/**
  * Prefer theme-color meta matching the current color scheme (media attribute).
  * @method _themeColorMeta
  * @static

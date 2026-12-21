@@ -140,6 +140,7 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 		var li = element.closest("li");
 		if (!li) return;
 		if (li.classList.contains("Q_coverflow_sorting_placeholder")) return;
+		if (li.classList.contains("Q_coverflow_separator")) return;
 
 		var title = li.getAttribute("title");
 		if (title) {
@@ -174,6 +175,7 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 		for (var i = 0; i < items.length; i++) {
 			var li = items[i];
 			if (li.classList.contains("Q_coverflow_sorting_placeholder")) continue;
+			if (li.classList.contains("Q_coverflow_separator")) continue;
 
 			var r = li.getBoundingClientRect();
 			var itemCx = r.left + r.width / 2;
@@ -293,11 +295,19 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 		covers.innerHTML = '';
 		var titles = state.titles || [];
 		Q.each(state.elements, function (i) {
-			var title = titles[i]
-				|| (this.title)
-				|| (this.getAttribute && this.getAttribute('title'))
-				|| '';
-			covers.appendChild(Q.element('li', { title: title }, [this]));
+			var el = this;
+			// A separator element (class Q_coverflow_separator) is rendered as a flat
+			// divider between groups of covers — no 3D transform, no caption, not a
+			// snap/invoke target. Everything else is a normal cover.
+			var isSep = el && el.classList
+				&& el.classList.contains('Q_coverflow_separator');
+			var title = isSep ? '' : (titles[i]
+				|| (el.title)
+				|| (el.getAttribute && el.getAttribute('title'))
+				|| '');
+			var li = Q.element('li', { title: title }, [el]);
+			if (isSep) { li.classList.add('Q_coverflow_separator'); }
+			covers.appendChild(li);
 		});
 	},
 
