@@ -9,10 +9,12 @@
  * Adds a cool "popping" effect to a clickable element when you press it,
  * which especially looks nice on touchscreens.
  * I originally came up with this effect at Intermagix.
+ * Visual scale and opacity are driven by CSS on the element itself
+ * via data-clickable and CSS variables. Gesture events stay in JS.
  * @class Q clickable
  * @constructor
  * @param {Object} [options] options for function configuration
- * @param {String} [options.className] any CSS classes to add to the container element
+ * @param {String} [options.className] any CSS classes to add to the element
  * @param {Object|null} [options.shadow] shadow effect configuration, or false for no shadow
  * @param {String} [options.shadow.src="{{Q}}/img/shadow3d.png"] url of the shadow image
  * @param {Number} [options.shadow.stretch=1.5] stretch
@@ -35,6 +37,7 @@
  * @param {Number} [options.center.x=0.5] x
  * @param {Number} [options.center.y=0.5] y
  * @param {Boolean} [options.selectable=false]
+ * @param {Boolean} [options.allowCallout=false]
  * @param {Array|Element|Function} [options.triggers=null] An array or jQuery selector or function returning additional elements to trigger the clickable
  * @param {Q.Event} [options.onInvoke] onInvoke occurs as soon as the element has been successfully invoked (tap or click or keydown Enter or Space)
  * @param {Q.Event} [options.onPress] onPress occurs after the user begins a click or tap.
@@ -45,503 +48,360 @@
  */
 Q.Tool.jQuery('Q/clickable', function _Q_clickable(o) {
 	var $this = $(this);
-	$this.state('Q/clickable').observers = [];
-
-	// if id empty, set random unique id
-	if (!$this.attr("id")) {
-		$this.attr("id", Math.abs(~~(Math.random() * new Date())));
-	}
-
+	var el = $this[0];
 	var state = $this.state('Q/clickable');
-	$this.on('invoke.Q_clickable', function (evt) {
-		_handleActivate({
-			type: 'keydown', 
-			keyCode: 13
+	var $triggers;
+	var _waitingForKeyUp = false;
+	var _gesture = false;
+	var _released = false;
+	var _pressX = 0;
+	var _pressY = 0;
+	var _savedZIndex = '';
+	var _savedPosition = '';
+	var _afterTimer = null;
+	var _keyReleaseTimer = null;
+	var _cancelClickTimer = null;
+
+	state.oldStyle = el.getAttribute('style');
+	state.addedClassName = [];
+	state.handlers = {};
+
+	$this.on('invoke.Q_clickable', function () {
+		_handleActivate.call(el, {
+			type: 'keydown',
+			keyCode: 13,
+			preventDefault: function () {},
+			stopPropagation: function () {}
 		});
 	});
-	var originalTime = Date.now();
-	var timing = state.timing;
 
-	setTimeout(_clickify, timing.renderingDelay);
-	Q.onLayout(this[0]).set(_clickify, 'Q/clickable');
-	state.clickify = _clickify;
+	_markElement();
+	$triggers = _resolveTriggers();
+	state.$triggers = $triggers;
+	_bindTriggers();
 	return this;
 
-	function _clickify() {
+	function _cssEase(ease, fallback) {
+		if (!ease || ease === 'linear' || ease === Q.Animation.ease.linear) {
+			return 'linear';
+		}
+		if (typeof ease === 'string') {
+			return ease;
+		}
+		return fallback || 'ease-in-out';
+	}
 
-		// ----- 1. If wrapper exists, unwrap + restore -----
-		var $existing = $this.closest(".Q_clickable_container");
-		if ($existing.length) {
-
-			// Restore original attributes (except class)
-			var storedAttr = $existing.attr("data-origin-attributes") || "";
-			if (storedAttr) {
-				storedAttr.split(";").forEach(function (pair) {
-					if (!pair) return;
-					var parts = pair.split(":");
-					var key = parts[0];
-					var val = parts.slice(1).join(":");
-					if (key) {
-						try {
-							$this.attr(key, val);
-						} catch (e) {}
-					}
-				});
-			}
-
-			// Restore classes
-			var storedClasses = $existing.attr("data-origin-classes");
-			if (storedClasses != null) {
-				$this.attr("class", storedClasses);
-			}
-
-			// Restore inline style exactly
-			var oldStyle = state && state.oldStyle;
-			if (oldStyle != null) {
-				$this.attr("style", oldStyle);
-			} else {
-				$this.removeAttr("style");
-			}
-
-			// Move element out of wrapper
-			$this.insertAfter($existing);
-
-			// Remove wrapper
-			$existing.remove();
+	function _markElement() {
+		var display, position, shadowOn;
+		el.classList.add('Q_clickable');
+		if (o.className) {
+			String(o.className).split(/\s+/).forEach(function (cls) {
+				if (cls && !el.classList.contains(cls)) {
+					el.classList.add(cls);
+					state.addedClassName.push(cls);
+				}
+			});
 		}
 
-		// ----- 2. Safety guard: if wrapper still exists after removing, abort -----
-		if ($this.closest(".Q_clickable_container").length) {
-			return;
+		el.style.setProperty('--q-clickable-press-size', o.press.size);
+		el.style.setProperty('--q-clickable-release-size', o.release.size);
+		el.style.setProperty('--q-clickable-press-opacity', o.press.opacity);
+		el.style.setProperty('--q-clickable-release-opacity', o.release.opacity);
+		el.style.setProperty('--q-clickable-press-duration', o.press.duration + 'ms');
+		el.style.setProperty('--q-clickable-release-duration', o.release.duration + 'ms');
+		el.style.setProperty('--q-clickable-snapback-duration', o.snapback.duration + 'ms');
+		el.style.setProperty('--q-clickable-press-ease', _cssEase(o.press.ease, 'linear'));
+		el.style.setProperty('--q-clickable-release-ease', _cssEase(o.release.ease, 'ease-in-out'));
+		el.style.setProperty('--q-clickable-origin-x', (o.center.x * 100) + '%');
+		el.style.setProperty('--q-clickable-origin-y', (o.center.y * 100) + '%');
+
+		el.setAttribute('data-clickable-selectable', o.selectable ? 'true' : 'false');
+		el.setAttribute('data-clickable-callout', o.allowCallout ? 'true' : 'false');
+
+		display = window.getComputedStyle(el).display;
+		if (display === 'inline') {
+			el.style.display = 'inline-block';
 		}
 
-		// ----- 3. If invisible, wait for visibility -----
-		if (!$this.is(':visible')) {
-			if (!$this.closest('body').length) {
-				return;
+		shadowOn = !!(o.shadow && o.shadow.src);
+		if (shadowOn) {
+			el.setAttribute('data-clickable-shadow', 'true');
+			el.style.setProperty('--q-clickable-shadow-src', 'url("' + Q.url(o.shadow.src) + '")');
+			el.style.setProperty('--q-clickable-shadow-stretch', o.shadow.stretch);
+			el.style.setProperty('--q-clickable-shadow-dip', o.shadow.dip);
+			el.style.setProperty('--q-clickable-shadow-opacity', o.shadow.opacity);
+			position = window.getComputedStyle(el).position;
+			if (position === 'static') {
+				el.style.position = 'relative';
 			}
-			var observer = Q.Pointer.waitUntilVisible($this[0], _clickify);
-			observer.observedElement = $this[0];
-			$this.state('Q/clickable').observers.push(observer);
-			return;
-		}
-
-		// ----- 4. Save the element’s current inline style for future unwrap -----
-		state.oldStyle = $this.attr('style');
-
-		// ----- 5. Begin wrapping logic (unchanged from your original) -----
-		var display = $this.css('display');
-		var position = $this.css('position');
-		var p = $this.parent();
-
-		if (p.length && p[0].tagName.toUpperCase() === 'TD') {
-			p.css('position', 'relative');
 		}
 
 		if (!o.selectable) {
-			$this[0].preventSelections(true);
+			el.preventSelections(true);
 		}
-
-		var bw = parseInt($this.css('border-left-width')) + parseInt($this.css('border-right-width'));
-		var bh = parseInt($this.css('border-top-width')) + parseInt($this.css('border-bottom-width'));
-		var csw = Math.ceil($this[0].offsetWidth + bw);
-		var csh = Math.ceil($this[0].offsetHeight + bh);
-		if (!csw || !csh) {
-			return; // something is wrong with dimensions
-		}
-
-		var $container = $('<span class="Q_clickable_container" />')
-			.css({
-				'display': (display === 'inline' || display === 'inline-block') ? 'inline-block' : display,
-				'zoom': 1,
-				'position': position === 'static' ? 'relative' : position,
-				'left': position === 'static' ? 0 : ($this.css('right') === 'auto' ? $this.css('left') : 'auto'),
-				'right': position === 'static' ? 'auto' : $this.css('right'),
-				'top': position === 'static' ? 0 : $this.css('top'),
-				'margin': '0px',
-				'padding': '0px',
-				'border': '0px solid transparent',
-				'float': $this.css('float'),
-				'width': csw + 'px',
-				'height': csh + 'px',
-				'max-width': $this.css('max-width'),
-				'max-height': $this.css('max-height'),
-				'overflow': 'visible',
-				'line-height': $this.css('line-height'),
-				'vertical-align': $this.css('vertical-align'),
-				'text-align': $this.css('text-align')
-			})
-			.attr({
-				'data-origin-classes': $this.attr('class'),
-				'data-origin-attributes': (function () {
-					var i, attrs = '', attributeNodes = $this[0].attributes;
-					for (i = 0; i < attributeNodes.length; i++) {
-						var name = attributeNodes[i].name;
-						if (name === 'class') continue;
-						attrs += name + ':' + attributeNodes[i].value + ';';
-					}
-					return attrs;
-				})()
-			});
-
-		if (state.className) {
-			$container.addClass(state.className);
-		}
-
-		// Hide momentarily to compute percentage margins
-		$this.hide();
-		var cs = $this[0].computedStyle();
-
-		Q.each(['left', 'right', 'top', 'bottom'], function (i, pos) {
-			var f = 'margin' + pos.toCapitalized();
-			$container[0].style[f] = cs[f];
-		});
-
-		$this.show();
-		$this.css('margin', 0);
-
-		// Insert wrapper
-		$container.insertAfter($this);
-
-		// ----- Shadow logic preserved exactly -----
 		if (!o.allowCallout) {
-			$this.css('-webkit-touch-callout', 'none');
-		}
-
-		if (o.shadow && o.shadow.src) {
-			var shadow = $('<img />')
-				.addClass('Q_clickable_shadow')
-				.attr('src', Q.url(o.shadow.src));
-
-			shadow.css('display', 'none')
-				.appendTo($container)
-				.on('load', function () {
-					var $s = $(this);
-					var width = csw * o.shadow.stretch;
-					var height = Math.min($s.height() * width / $s.width(), csh / 2);
-
-					$s.css({
-						'position': 'absolute',
-						'left': (csw - width) / 2 + 'px',
-						'top': csh - height * (1 - o.shadow.dip) + 'px',
-						'width': width + 'px',
-						'height': height + 'px',
-						'opacity': o.shadow.opacity,
-						'display': '',
-						'padding': '0px',
-						'background': 'none',
-						'border': '0px',
-						'outline': '0px'
-					});
-				});
-		}
-
-		// ----- Stretcher -----
-		var $stretcher = $('<div class="Q_clickable_stretcher" />')
-			.css({
-				'position': 'absolute',
-				'left': '0px',
-				'top': '0px',
-				'width': csw + 'px',
-				'height': csh + 'px',
-				'overflow': 'visible',
-				'padding': '0px',
-				'margin': '0px'
-			})
-			.addClass('Q_clickable_sized')
-			.appendTo($container);
-
-		var $triggers = $stretcher;
-
-		if (o.triggers) {
-			$triggers =
-				(typeof o.triggers === 'function')
-					? $(o.triggers.call($this, o))
-					: $(o.triggers);
-		}
-
-		var width = csw;
-		var height = csh;
-
-		// Move original element into stretcher
-		$this.appendTo($stretcher).css({
-			position: 'absolute',
-			left: '0px',
-			top: '0px'
-		});
-		var zindex;
-		var anim = null;
-	
-		if ($triggers && $triggers.length) {
-			if (!Q.info.isTouchscreen) {
-				$triggers.mouseenter(function () {
-					$container.addClass('Q_hover');
-				}).mouseleave(function () {
-					$container.removeClass('Q_hover');
-				});
-			}
-			$triggers = $triggers.add($stretcher);
-		}
-	
-		var _started = null;
-		$triggers.on('dragstart', function () {
-			return false;
-		}).on(Q.Pointer.start, _handleActivate)
-		.on('keydown', _handleActivate)
-		.on(Q.Pointer.click, function (evt) {
-			if (state.preventDefault) {
-				evt.preventDefault();
-			}
-			_invoke($this, evt);
-		}).on('focus', function (evt) {
-			if (state.stopPropagation) {
-				evt.stopPropagation();
-			}
-		});
-		
-		if (timing.renderingInterval) {
-			var csw2, csh2;
-			setTimeout(function _update() {
-				if (state.animation || Date.now() - originalTime >= timing.renderingPeriod) {
-					return;
-				}
-				$stretcher.removeClass('Q_clickable_sized');
-				var bw = parseInt($this.css('border-left-width')) + parseInt($this.css('border-right-width'));
-				var bh = parseInt($this.css('border-top-width')) + parseInt($this.css('border-bottom-width'));
-				var csw = Math.ceil($this[0].offsetWidth + bw);
-				var csh = Math.ceil($this[0].offsetHeight + bh);
-				if (csw2 != csw || csh2 != csh) {
-					if (!$this.is(':visible')) {
-						return;
-					}
-					$container.css({
-						'width': csw,
-						'height': csh
-					});
-					$stretcher.css({
-						'width': csw+'px',
-						'height': csh+'px'
-					});
-				}
-				csw2 = csw;
-				csh2 = csh;
-				$stretcher.addClass('Q_clickable_sized');
-				setTimeout(_update, timing.renderingInterval);
-			}, timing.renderingInterval);
-		}
-		// Q.onLayout($this.parent().parent().parent()[0])
-		// debounce(500).set(function () {
-		// 	var state = $this.state('Q/clickable');
-		// 	$this.plugin('Q/clickable', 'remove');	
-		// }, "Q_clickable_" + $this.attr("id"));
-		// Q.onLayout($this.parent().parent().parent()[0])
-		// debounce(500).set(function () {
-		// 	var state = $this.state('Q/clickable');
-		// 	$this.plugin('Q/clickable', 'remove')
-		// 		.plugin('Q/clickable', state);	
-		// }, "Q_clickable_" + $this.attr("id"));
-
-		function _invoke($this, evt) {
-			var ts = $this.state('Q/clickable');
-			if (ts) { // it may have been removed already
-				Q.handle(ts.onInvoke, $this, [evt, $triggers]);
-			}
-		}
-
-		var _waitingForKeyUp = false;
-
-		function _handleActivate(evt) {
-			/*if (Q.info.isTouchscreen) {
-				evt.preventDefault();
-				evt.stopPropagation();
-			}*/
-			if (_started || $this.css('pointer-events') === 'none') {
-				return;
-			}
-			if (evt.type === 'keydown') {
-				if ([13, 32].indexOf(evt.keyCode) <= 0
-				|| _waitingForKeyUp) {
-					return false;
-				}
-				_waitingForKeyUp = true;
-				setTimeout(function () {
-					$(this).trigger('release');
-				}, o.press.duration);
-				$(this).on('keyup.Q_clickable', function () {
-					$(this).off('keyup.Q_clickable');
-					_waitingForKeyUp = false;
-				});
-				_invoke($this, evt); // button has been invoked
-			}
-			_started = this;
-			setTimeout(function () {
-				_started = null;
-			}, 0);
-			if (Q.Pointer.canceledClick
-			|| $('.Q_discouragePointerEvents', evt.target).length) {
-				return;
-			}
-			if (!o.selectable) {
-				$triggers[0].preventSelections(true);
-			}
-			zindex = $this.css('z-index');
-			$container.css('z-index', 1000000).addClass('Q_pressed');
-			Q.handle(o.onPress, $this, [evt, $triggers]);
-			state.animation = Q.Animation.play(function(x, y) {
-				scale(1 + y * (o.press.size-1));
-				$this.css('opacity', 1 + y * (o.press.opacity-1));
-			}, o.press.duration, o.press.ease);
-			//$this.bind('click.Q_clickable', function () {
-			//	return false;
-			//});
-			$container.parents().each(function () {
-				var $t = $(this);
-				$t.data('Q/clickable scrollLeft', $t.scrollLeft());
-				$t.data('Q/clickable scrollTop', $t.scrollTop());
-				$t.data('Q/clickable transform', $t.css('transform'));
-			});
-			Q.Pointer.onCancelClick.set(function (e, extraInfo) {
-				if (!extraInfo || !extraInfo.comingFromPointerMovement) {
-					return;
-				}
-				var jq = $(document.elementFromPoint(
-					extraInfo.toX, 
-					extraInfo.toY
-				));
-				var scrolled = false;
-				$container.removeClass('Q_pressed')
-				.parents().each(function () {
-					var $t = $(this);
-					if ($t.data('Q/clickable scrollLeft') != $t.scrollLeft()
-					|| $t.data('Q/clickable scrollTop') != $t.scrollTop()
-					|| $t.data('Q/clickable transform') != $t.css('transform')) {
-						// there was some scrolling of parent elements
-						scrolled = true;
-						return false;
-					}
-				});
-				if (!scrolled) {
-					var overElement = (jq.closest($triggers).length > 0);
-					if (overElement) {
-						return false; // click doesn't have to be canceled
-					}
-				}
-				state.animation && state.animation.pause();
-				scale(1);
-			}, 'Q/clickable');
-			var _released = false;
-			$(window).add($triggers).on('release.Q_clickable', onRelease);
-			state.onEndedKey = Q.Pointer.onEnded.set(onRelease, state.onEndedKey);
-			if (state.preventDefault) {
-				evt.preventDefault();
-			}
-			if (state.stopPropagation) {
-				evt.stopPropagation();
-			}
-			function onRelease (evt) {
-				if (_released) return;
-				_released = true;
-				setTimeout(function () { 
-					_released = false;
-				}, 0);
-				$container.removeClass('Q_pressed')
-				.parents().each(function () {
-					$(this).removeData(
-						['Q/clickable scrollTop',
-							'Q/clickable scrollTop', 
-							'Q/clickable transform']
-					); 
-				});
-				var jq;
-				if (!evt) {
-					jq = null;
-				} else if (evt.type === 'release') {
-					jq = $this;
-				} else {
-					var x = Q.Pointer.getX(evt);
-					var y = Q.Pointer.getY(evt);
-					jq = $(Q.Pointer.elementFromPoint(x, y));
-				}
-				Q.Pointer.onEnded.remove(state.onEndedKey);
-				var overElement = !Q.Pointer.canceledClick 
-					&& jq && jq.closest($triggers).length > 0;
-				var factor = scale.factor || 1;
-				state.animation && state.animation.pause();
-				if (overElement) {
-					setTimeout(function () {
-						Q.Pointer.cancelClick();
-					}, 400); // give it a chance to handle clicks
-					state.animation = Q.Animation.play(function(x, y) {
-						scale(factor + y * (o.release.size-factor));
-						$this.css('opacity', o.press.opacity + y * (o.release.opacity-o.press.opacity));
-					}, o.release.duration, o.release.ease);
-					state.animation.onComplete.set(function () {
-						state.animation = Q.Animation.play(function(x, y) {
-							scale(o.release.size + y * (1-o.release.size));
-							$this.css('opacity', 1 + y * (1 - o.release.opacity));
-						}, o.snapback.duration, o.snapback.ease);
-						state.animation.onComplete.set(function () {
-							Q.handle(o.afterRelease, $this, [evt, overElement]);
-							$this.trigger('afterRelease', $this, evt, overElement);
-							$container.css('z-index', zindex);
-							// $this.off('click.Q_clickable');
-							// $this.trigger('click');
-							state.animation = null;
-						});
-					});
-				} else {
-					state.animation = Q.Animation.play(function(x, y) {
-						scale(factor + y * (1-factor));
-						$this.css('opacity', o.press.opacity + y * (1-o.press.opacity));
-						// if (x === 1) {
-						// 	$this.off('click.Q_clickable');
-						// }
-					}, o.release.duration, o.release.ease);
-					state.animation.onComplete.set(function () {
-						state.animation = null;
-					});
-					setTimeout(function () {
-						Q.handle(o.afterRelease, $this, [evt, overElement]);
-						$this.trigger('afterRelease', $this, evt, overElement);
-						$container.css('z-index', zindex);
-						state.animation = null;
-					}, o.release.duration);
-				}
-			
-				if (!o.selectable) {
-					$triggers[0].restoreSelections(true);
-				}
-			
-				$(window).add($triggers)
-					.off([Q.Pointer.end, '.Q_clickable'])
-					.off('release.Q_clickable');
-				var ts = $this.state('Q/clickable');
-				if (ts) { // it may have been removed already
-					Q.handle(ts.onRelease, $this, [evt, overElement, $triggers]);
-				}
-			};
-			function scale(factor) {
-				scale.factor = factor;
-				if (!Q.info.isIE(0, 8)) {
-					$stretcher.css({
-						'-moz-transform': 'scale('+factor+')',
-						'-webkit-transform': 'scale('+factor+')',
-						'-o-transform': 'scale('+factor+')',
-						'-ms-transform': 'scale('+factor+')',
-						'transform': 'scale('+factor+')'
-					});
-				} else if (!scale.started) {
-					scale.started = true;
-					$stretcher.css({
-						left: width * (o.center.x - factor/2) * factor +'px',
-						top: height * (o.center.y - factor/2) * factor +'px',
-						zoom: factor
-					});
-					scale.started = false;
-				}
-			}
+			el.style.webkitTouchCallout = 'none';
 		}
 	}
+
+	function _resolveTriggers() {
+		var $t = $this;
+		if (o.triggers) {
+			$t = (typeof o.triggers === 'function')
+				? $(o.triggers.call($this, o))
+				: $(o.triggers);
+			if ($t && $t.length) {
+				$t = $t.add($this);
+			} else {
+				$t = $this;
+			}
+		}
+		return $t;
+	}
+
+	function _bindTriggers() {
+		if (!$triggers || !$triggers.length) {
+			return;
+		}
+		if (!Q.info.isTouchscreen) {
+			$triggers.on('mouseenter.Q_clickable', function () {
+				el.classList.add('Q_hover');
+			}).on('mouseleave.Q_clickable', function () {
+				el.classList.remove('Q_hover');
+			});
+		}
+		state.onStart = _handleActivate;
+		state.onClick = function (evt) {
+			if (state.preventDefault) {
+				evt.preventDefault();
+			}
+			_invoke(evt);
+		};
+		$triggers.on('dragstart.Q_clickable', function () {
+			return false;
+		}).on(Q.Pointer.start, state.onStart)
+		.on('keydown.Q_clickable', _handleActivate)
+		.on(Q.Pointer.click, state.onClick)
+		.on('focus.Q_clickable', function (evt) {
+			if (state.stopPropagation) {
+				evt.stopPropagation();
+			}
+		});
+	}
+
+	function _invoke(evt) {
+		var ts = $this.state('Q/clickable');
+		if (ts) {
+			Q.handle(ts.onInvoke, $this, [evt, $triggers]);
+		}
+	}
+
+	function _handleActivate(evt) {
+		var keyCode = evt.keyCode || evt.which;
+		if (_gesture || $this.css('pointer-events') === 'none') {
+			return;
+		}
+		if (evt.type === 'keydown') {
+			if ((keyCode !== 13 && keyCode !== 32) || _waitingForKeyUp) {
+				return false;
+			}
+			_waitingForKeyUp = true;
+			_keyReleaseTimer = setTimeout(function () {
+				$triggers.trigger('release');
+			}, o.press.duration);
+			$triggers.on('keyup.Q_clickable', function () {
+				$triggers.off('keyup.Q_clickable');
+				_waitingForKeyUp = false;
+			});
+			_invoke(evt);
+		}
+		if (Q.Pointer.canceledClick
+		|| $('.Q_discouragePointerEvents', evt.target).length) {
+			return;
+		}
+		if (!o.selectable && $triggers[0] && $triggers[0].preventSelections) {
+			$triggers[0].preventSelections(true);
+		}
+
+		_gesture = true;
+		_released = false;
+		_pressX = Q.Pointer.getX(evt) || 0;
+		_pressY = Q.Pointer.getY(evt) || 0;
+		_savedZIndex = el.style.zIndex;
+		_savedPosition = el.style.position;
+		if (window.getComputedStyle(el).position === 'static') {
+			el.style.position = 'relative';
+		}
+		el.style.zIndex = 1000000;
+		el.setAttribute('data-clickable', 'pressed');
+		Q.handle(o.onPress, $this, [evt, $triggers]);
+
+		$this.parents().each(function () {
+			var $t = $(this);
+			$t.data('Q/clickable scrollLeft', $t.scrollLeft());
+			$t.data('Q/clickable scrollTop', $t.scrollTop());
+			$t.data('Q/clickable transform', $t.css('transform'));
+		});
+
+		Q.Pointer.onCancelClick.set(_onCancelClick, 'Q/clickable');
+		$(window).add($triggers).on('release.Q_clickable', _onRelease);
+		state.onEndedKey = Q.Pointer.onEnded.set(_onRelease, state.onEndedKey);
+
+		if (state.preventDefault) {
+			evt.preventDefault();
+		}
+		if (state.stopPropagation) {
+			evt.stopPropagation();
+		}
+	}
+
+	function _onCancelClick(e, extraInfo) {
+		var jq, overElement, scrolled, dx, dy, dist;
+		if (!_gesture || _released) {
+			return;
+		}
+		if (!extraInfo || !extraInfo.comingFromPointerMovement) {
+			return;
+		}
+		jq = $(document.elementFromPoint(extraInfo.toX, extraInfo.toY));
+		scrolled = false;
+		$this.parents().each(function () {
+			var $t = $(this);
+			if ($t.data('Q/clickable scrollLeft') != $t.scrollLeft()
+			|| $t.data('Q/clickable scrollTop') != $t.scrollTop()
+			|| $t.data('Q/clickable transform') != $t.css('transform')) {
+				scrolled = true;
+				return false;
+			}
+		});
+		dx = (extraInfo.toX || 0) - (extraInfo.fromX || _pressX);
+		dy = (extraInfo.toY || 0) - (extraInfo.fromY || _pressY);
+		dist = Math.sqrt(dx * dx + dy * dy);
+		if (!scrolled) {
+			overElement = jq.closest($triggers).length > 0;
+			if (overElement && dist <= (o.cancelDistance || 0)) {
+				return false;
+			}
+		}
+		el.setAttribute('data-clickable', 'cancel');
+	}
+
+	function _overElement(evt) {
+		var jq, x, y;
+		if (!evt) {
+			return false;
+		}
+		if (evt.type === 'release') {
+			jq = $this;
+		} else {
+			x = Q.Pointer.getX(evt);
+			y = Q.Pointer.getY(evt);
+			jq = $(Q.Pointer.elementFromPoint(x, y));
+		}
+		return !Q.Pointer.canceledClick
+			&& jq && jq.closest($triggers).length > 0;
+	}
+
+	function _clearParentScrollData() {
+		$this.parents().each(function () {
+			$(this).removeData([
+				'Q/clickable scrollLeft',
+				'Q/clickable scrollTop',
+				'Q/clickable transform'
+			]);
+		});
+	}
+
+	function _finishVisual(evt, overElement) {
+		var done = false;
+		var endEvent = overElement ? 'animationend' : 'transitionend';
+		function complete() {
+			if (done) {
+				return;
+			}
+			done = true;
+			el.removeEventListener(endEvent, onEnd);
+			el.removeEventListener('webkitAnimationEnd', onEnd);
+			clearTimeout(_afterTimer);
+			_afterTimer = null;
+			el.style.transition = 'none';
+			el.removeAttribute('data-clickable');
+			el.style.zIndex = _savedZIndex;
+			if (_savedPosition) {
+				el.style.position = _savedPosition;
+			} else if (!el.hasAttribute('data-clickable-shadow')) {
+				el.style.position = '';
+			}
+			void el.offsetWidth;
+			el.style.removeProperty('transition');
+			var ts = $this.state('Q/clickable');
+			if (ts) {
+				Q.handle(ts.afterRelease, $this, [evt, overElement]);
+			}
+			$this.trigger('afterRelease', $this, evt, overElement);
+			_gesture = false;
+			_released = false;
+		}
+		function onEnd(e) {
+			if (e && e.target !== el) {
+				return;
+			}
+			if (overElement && e && e.animationName && e.animationName !== 'q-clickable-release') {
+				return;
+			}
+			complete();
+		}
+		el.addEventListener(endEvent, onEnd);
+		if (endEvent === 'animationend') {
+			el.addEventListener('webkitAnimationEnd', onEnd);
+		}
+		_afterTimer = setTimeout(
+			complete,
+			(overElement ? (o.release.duration + o.snapback.duration) : o.release.duration) + 30
+		);
+	}
+
+	function _onRelease(evt) {
+		var overElement, ts;
+		if (!_gesture || _released) {
+			return;
+		}
+		_released = true;
+		clearTimeout(_keyReleaseTimer);
+		_keyReleaseTimer = null;
+		Q.Pointer.onEnded.remove(state.onEndedKey);
+		Q.Pointer.onCancelClick.remove('Q/clickable');
+		_clearParentScrollData();
+
+		overElement = _overElement(evt);
+		if (el.getAttribute('data-clickable') === 'cancel') {
+			overElement = false;
+		}
+
+		ts = $this.state('Q/clickable');
+		if (ts) {
+			Q.handle(ts.onRelease, $this, [evt, overElement, $triggers]);
+		}
+
+		if (overElement) {
+			el.setAttribute('data-clickable', 'released');
+			clearTimeout(_cancelClickTimer);
+			_cancelClickTimer = state.cancelClickTimer = setTimeout(function () {
+				Q.Pointer.cancelClick();
+			}, 400); // give it a chance to handle clicks
+		} else {
+			el.setAttribute('data-clickable', 'cancel');
+		}
+		_finishVisual(evt, overElement);
+
+		if (!o.selectable && $triggers[0] && $triggers[0].restoreSelections) {
+			$triggers[0].restoreSelections(true);
+		}
+
+		$(window).add($triggers)
+			.off('release.Q_clickable');
+	}
+
 },
 
 {	// default options
@@ -553,13 +413,13 @@ Q.Tool.jQuery('Q/clickable', function _Q_clickable(o) {
 	},
 	press: {
 		duration: 100,
-		size: 0.85,
+		size: 0.95,
 		opacity: 1,
 		ease: Q.Animation.ease.linear
 	},
 	release: {
 		duration: 75,
-		size: 1.3,
+		size: 1.2,
 		opacity: 0.5,
 		ease: Q.Animation.ease.smooth
 	},
@@ -576,7 +436,7 @@ Q.Tool.jQuery('Q/clickable', function _Q_clickable(o) {
 		renderingInterval: 100,
 		waitingPeriod: 0,
 		waitingInterval: 100,
-		renderingDelay: 1000 // wait for animations to complete
+		renderingDelay: 1000
 	},
 	selectable: false,
 	allowCallout: false,
@@ -591,16 +451,68 @@ Q.Tool.jQuery('Q/clickable', function _Q_clickable(o) {
 
 {
 	remove: function () {
-		var $container = this.parent().parent('.Q_clickable_container');
+		var el = this[0];
 		var state = this.state('Q/clickable');
-		this.attr('style', state.oldStyle || "").insertAfter($container);
-		this[0].restoreSelections();
-		Q.Pointer.onEnded.remove(state.onEndedKey);
-		$container.remove();
-		Q.each(this.state('Q/clickable').observers, function () {
-			this.unobserve(this.observedElement);
-		});
-		Q.onLayout(this[0]).remove('Q/clickable');
+		var $triggers = state && state.$triggers;
+		var i, vars;
+		clearTimeout(state && state._afterTimer);
+		clearTimeout(state && state.cancelClickTimer);
+		this.off('invoke.Q_clickable afterRelease');
+		if ($triggers && $triggers.length) {
+			$triggers.off('.Q_clickable');
+			if (state.onStart) {
+				$triggers.off(Q.Pointer.start, state.onStart);
+			}
+			if (state.onClick) {
+				$triggers.off(Q.Pointer.click, state.onClick);
+			}
+			$triggers.off('keyup.Q_clickable');
+		}
+		$(window).off('release.Q_clickable');
+		if (state) {
+			Q.Pointer.onEnded.remove(state.onEndedKey);
+			Q.Pointer.onCancelClick.remove('Q/clickable');
+		}
+		if (el) {
+			el.classList.remove('Q_clickable', 'Q_hover');
+			el.removeAttribute('data-clickable');
+			el.removeAttribute('data-clickable-shadow');
+			el.removeAttribute('data-clickable-selectable');
+			el.removeAttribute('data-clickable-callout');
+			vars = [
+				'--q-clickable-press-size',
+				'--q-clickable-release-size',
+				'--q-clickable-press-opacity',
+				'--q-clickable-release-opacity',
+				'--q-clickable-press-duration',
+				'--q-clickable-release-duration',
+				'--q-clickable-snapback-duration',
+				'--q-clickable-press-ease',
+				'--q-clickable-release-ease',
+				'--q-clickable-origin-x',
+				'--q-clickable-origin-y',
+				'--q-clickable-shadow-src',
+				'--q-clickable-shadow-stretch',
+				'--q-clickable-shadow-dip',
+				'--q-clickable-shadow-opacity'
+			];
+			for (i = 0; i < vars.length; i++) {
+				el.style.removeProperty(vars[i]);
+			}
+			if (state && state.addedClassName) {
+				for (i = 0; i < state.addedClassName.length; i++) {
+					el.classList.remove(state.addedClassName[i]);
+				}
+			}
+			if (el.restoreSelections) {
+				el.restoreSelections();
+			}
+			if (state && state.oldStyle != null) {
+				el.setAttribute('style', state.oldStyle);
+			} else {
+				el.removeAttribute('style');
+			}
+		}
 	}
 }
 

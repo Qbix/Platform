@@ -18183,7 +18183,10 @@ Q.Tool.jQuery({
 	"Q/imagepicker": "{{Q}}/js/fn/imagepicker.js",
 	"Q/viewport": "{{Q}}/js/fn/viewport.js",
 	"Q/actions": "{{Q}}/js/fn/actions.js",
-	"Q/clickable": "{{Q}}/js/fn/clickable.js",
+	"Q/clickable": {
+		js: "{{Q}}/js/fn/clickable.js",
+		css: "{{Q}}/css/fn/clickable.css"
+	},
 	"Q/clickfocus": "{{Q}}/js/fn/clickfocus.js",
 	"Q/contextual": "{{Q}}/js/fn/contextual.js",
 	"Q/scrollIndicators": "{{Q}}/js/fn/scrollIndicators.js",
