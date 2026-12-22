@@ -79,3 +79,6 @@
 [submodule "platform/plugins/Instagram"]
 	path = platform/plugins/Instagram
 	url = https://github.com/Qbix/Instagram.git
+[submodule "platform/plugins/Forum"]
+	path = platform/plugins/Forum
+	url = https://github.com/Qbix/Forum
