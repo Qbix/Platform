@@ -151,7 +151,7 @@ function _Q_actions(options) {
 			if (state.clickable) {
 				var $action = $('.Q_actions_action', container);
 				if (!$action.state('Q/clickable')) {
-					$action.plugin('Q/clickable').width(0);
+					$action.plugin('Q/clickable');
 				}
 			}
 		
