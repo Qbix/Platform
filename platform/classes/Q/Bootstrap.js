@@ -186,14 +186,21 @@ Bootstrap.configure = function (callback, reload) {
 				// start config server listener before loading other files
 				Q.Config.clear();
 				Q.Config.set(Config.getAll());
-				Q.Config.listen(function() {
+				var _afterListen = function() {
 					_loadConfigExtras(function() {
 						Q.Config.clear(); // clear the config to make merge faster
 						Q.Config.set(Config.getAll());
 						_startConfigLoop();
 						callback && callback();
 					});
-				});
+				};
+				// A worker spawned by the app's Node service (Q_NODE_WORKER) shares the
+				// parent's internal port; listening again would crash it (EADDRINUSE).
+				if (process.env.Q_NODE_WORKER) {
+					_afterListen();
+				} else {
+					Q.Config.listen(_afterListen);
+				}
 			}
 		}
 	});
