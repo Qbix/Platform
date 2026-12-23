@@ -12382,23 +12382,39 @@ Q.loadUrl = function _Q_loadUrl(url, options) {
 		if (_canceled) {
 			return; // this loadUrl call was canceled
 		}
+		// Only the most recent loadUrl for this key may clear the marker or
+		// fill the slots. The marker used to be deleted by whichever response
+		// arrived first, so when a newer load finished BEFORE an older one, the
+		// older (stale) response found no marker, passed the check below, and
+		// overwrote the newer page: tap tab A, then tab B, and A's slower
+		// response replaced B. Seen as "tabs need two taps" on phones.
 		var loadingUrlObject = Q.loadUrl.loading[o.key];
-		delete Q.loadUrl.loading[o.key]; // it's loaded
+		var isCurrent = (loadingUrlObject === _loadUrlObject);
+		if (isCurrent) {
+			delete Q.loadUrl.loading[o.key]; // it's loaded
+		}
 		if (redirected && !o.ignoreRedirect) {
 			_resolve && _resolve(response);
 			return; // it was just a redirect
 		}
-		if (loadingUrlObject &&
-		_loadUrlObject != loadingUrlObject) {
-			var sn1 = loadingUrlObject.options && loadingUrlObject.options.slotNames || [];
+		if (!isCurrent) {
+			// A newer request was sent. It may still be loading, or it may
+			// already have finished and cleared the marker: stale either way.
 			var sn2 = _loadUrlObject.options && _loadUrlObject.options.slotNames || [];
-			sn1 = typeof sn1 === 'string' ? sn1 : sn1.join(',');
-			sn2 = typeof sn2 === 'string' ? sn2 : sn2.join(',')
-			e = 'request to ' + loadingUrlObject.url
-				+ ' (' + sn1 + ') '
-				+ ' was initiated after ' 
-				+ ' current one to ' + _loadUrlObject.url
-				+ ' (' + sn2 + ')';
+			sn2 = typeof sn2 === 'string' ? sn2 : sn2.join(',');
+			if (loadingUrlObject) {
+				var sn1 = loadingUrlObject.options && loadingUrlObject.options.slotNames || [];
+				sn1 = typeof sn1 === 'string' ? sn1 : sn1.join(',');
+				e = 'request to ' + loadingUrlObject.url
+					+ ' (' + sn1 + ') '
+					+ ' was initiated after '
+					+ ' current one to ' + _loadUrlObject.url
+					+ ' (' + sn2 + ')';
+			} else {
+				e = 'request to ' + _loadUrlObject.url
+					+ ' (' + sn2 + ') was superseded by a newer request'
+					+ ' that has already completed';
+			}
 			_reject && _reject(e);
 			return; // a newer request was sent
 		}
