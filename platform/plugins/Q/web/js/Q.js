@@ -13641,7 +13641,9 @@ Q.Data = Q.Method.define({
 Q.Crypto = Q.Method.define({
 	delegate: new Q.Method(),
 	sign: new Q.Method(),
+	signRaw: new Q.Method(),
 	verify: new Q.Method(),
+	verifyRaw: new Q.Method(),
 	verifyDelegated: new Q.Method(),
 	internalKeypair: new Q.Method(),
 }, "{{Q}}/js/methods/Q/Crypto", function() {
