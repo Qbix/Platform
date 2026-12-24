@@ -81,6 +81,13 @@ function _normalizeFormat(fmt) {
     switch ((fmt || '').toLowerCase()) {
         case 'eip712': case 'k256': return 'k256';
         case 'es256':  case 'p256': return 'p256';
+        case 'ml-dsa-65': return 'ml-dsa-65';
+        case 'eddsa': case 'ed25519': return 'eddsa';
+        case 'slh-dsa-128s':
+        case 'slh-dsa-sha2-128s':
+        case 'sphincs128s':
+        case 'sphincs+-sha2-128s': return 'sphincs128s';
+        case 'xmss20': case 'xmss-sha2-20-256': return 'xmss20';
         default: throw new Error('Q.Crypto: unsupported format: ' + fmt);
     }
 }
@@ -152,7 +159,7 @@ function _hashTypedData(domain, primaryType, message, types) {
         }
         if (/^u?int\d*$/.test(type)) {
             var n = BigInt(value);
-            if (n < 0n) { n = n + (1n << 256n); }
+            if (n < BigInt(0)) { n = n + (BigInt(1) << BigInt(256)); }
             return Buffer.from(n.toString(16).padStart(64, '0'), 'hex');
         }
         if (/^bytes\d+$/.test(type)) {
@@ -178,18 +185,6 @@ function _hashTypedData(domain, primaryType, message, types) {
     return _keccak(Buffer.concat([Buffer.from([0x19, 0x01]), domainHash, structHash]));
 }
 
-// ─── Canonical JSON ───────────────────────────────────────────────────────────
-// Must match PHP Q_Utils::serialize and browser Q.serialize exactly.
-
-function _serialize(obj) {
-    if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
-        return JSON.stringify(obj);
-    }
-    var pairs = Object.keys(obj).sort().map(function (k) {
-        return JSON.stringify(k) + ':' + _serialize(obj[k]);
-    });
-    return '{' + pairs.join(',') + '}';
-}
 
 // ─── Convert compressed secp256k1 point to uncompressed ──────────────────────
 // @noble/secp256k1 v3 recoverPublicKey returns a compressed 33-byte point.
@@ -244,6 +239,129 @@ function _syncInternalKeypair(secret, format) {
     };
 }
 
+// ─── ML-DSA-65 async keypair (ESM-only @noble/post-quantum) ─────────────────
+
+var _mlDsa65Module = null; // cached import
+
+function _asyncInternalKeypairPQ(secret) {
+    var p;
+    if (_mlDsa65Module) {
+        p = Promise.resolve(_mlDsa65Module);
+    } else {
+        p = import('@noble/post-quantum/ml-dsa.js').then(function (mod) {
+            _mlDsa65Module = mod;
+            return mod;
+        });
+    }
+    return p.then(function (mod) {
+        var ml_dsa65 = mod.ml_dsa65;
+        // HKDF derivation for ML-DSA seed — same pattern as p256
+        var _pqSalt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+        var seed = Buffer.from(nodeCrypto.hkdfSync(
+            'sha256', secret, _pqSalt,
+            Buffer.from('q.crypto.ml-dsa-65.private-key', 'utf8'), 32
+        ));
+        var kp = ml_dsa65.keygen(seed);
+        return {
+            format:     'ml-dsa-65',
+            hashAlg:    'sha256',
+            privateKey: Buffer.from(kp.secretKey),  // 4032 bytes — signing key
+            publicKey:  new Uint8Array(kp.publicKey) // 1952 bytes
+        };
+    });
+}
+
+// ─── EdDSA (Ed25519) keypair ──────────────────────────────────────────────────
+
+function _asyncInternalKeypairEdDSA(secret) {
+    // HKDF-SHA256(secret, "q.crypto.eddsa.private-key") → 32-byte seed
+    var _salt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+    var seed  = Buffer.from(nodeCrypto.hkdfSync(
+        'sha256', secret, _salt, Buffer.from('q.crypto.eddsa.private-key', 'utf8'), 32
+    ));
+
+    // Derive Ed25519 public key from the 32-byte private seed
+    // RFC 8410 PKCS#8 DER wrapper for Ed25519 private key seed:
+    // SEQUENCE { INTEGER 0, SEQUENCE { OID 1.3.101.112 }, OCTET STRING { OCTET STRING <32 bytes> } }
+    var pkcs8Hdr = Buffer.from('302e020100300506032b657004220420', 'hex');
+    var privDer  = Buffer.concat([pkcs8Hdr, seed]);
+    var privObj  = nodeCrypto.createPrivateKey({ key: privDer, format: 'der', type: 'pkcs8' });
+    var pubObj   = nodeCrypto.createPublicKey(privObj);
+    // Export SPKI DER — Ed25519 SPKI is always 44 bytes; raw key is last 32 bytes
+    var spkiDer  = pubObj.export({ format: 'der', type: 'spki' });
+    var rawPub   = spkiDer.slice(spkiDer.length - 32); // last 32 bytes
+
+    return Promise.resolve({
+        format:     'eddsa',
+        hashAlg:    'sha512',
+        privateKey: seed,    // 32-byte seed (convention matching PHP/browser)
+        publicKey:  rawPub   // 32-byte raw public key
+    });
+}
+
+// ─── SLH-DSA-SHA2-128s async keypair ────────────────────────────────────────
+
+var _sphincsModule = null;
+
+function _asyncInternalKeypairSPHINCS(secret) {
+    var _salt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+    // SLH-DSA-SHA2-128s seed: 48 bytes split as SK_SEED(16) + SK_PRF(16) + PK_SEED(16)
+    var seed48 = Buffer.from(nodeCrypto.hkdfSync(
+        'sha256', secret, _salt, Buffer.from('q.crypto.sphincs128s.private-key', 'utf8'), 48
+    ));
+
+    var p;
+    if (_sphincsModule) {
+        p = Promise.resolve(_sphincsModule);
+    } else {
+        p = import('@noble/post-quantum/slh-dsa.js').then(function (mod) {
+            _sphincsModule = mod;
+            return mod;
+        });
+    }
+    return p.then(function (mod) {
+        var kp = mod.slh_dsa_sha2_128s.keygen(seed48);
+        return {
+            format:     'sphincs128s',
+            hashAlg:    'sha256',
+            privateKey: Buffer.from(kp.secretKey),  // 64 bytes
+            publicKey:  Buffer.from(kp.publicKey)   // 32 bytes
+        };
+    });
+}
+
+// ─── XMSS-SHA2-20-256 async keypair ─────────────────────────────────────────
+
+var _xmssKeypairModule = null;
+
+function _asyncInternalKeypairXMSS(secret) {
+    var _salt = nodeCrypto.createHash('sha256').update(Buffer.from('', 'utf8')).digest();
+    // XMSS seed: 96 bytes = SK_SEED(32) + SK_PRF(32) + SEED(32)
+    var seed96 = Buffer.from(nodeCrypto.hkdfSync(
+        'sha256', secret, _salt, Buffer.from('q.crypto.xmss20.private-key', 'utf8'), 96
+    ));
+
+    var p;
+    if (_xmssKeypairModule) {
+        p = Promise.resolve(_xmssKeypairModule);
+    } else {
+        var _xmssPath = require('path').join(__dirname, 'xmss20.js');
+        p = import(_xmssPath).then(function (mod) {
+            _xmssKeypairModule = mod;
+            return mod;
+        });
+    }
+    return p.then(function (mod) {
+        var kp = mod.keygen(seed96);
+        return {
+            format:     'xmss20',
+            hashAlg:    'sha256',
+            privateKey: Buffer.from(kp.privateKey),  // 97 bytes
+            publicKey:  Buffer.from(kp.publicKey)    // 64 bytes
+        };
+    });
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Q.Crypto
 // ─────────────────────────────────────────────────────────────────────────────
@@ -260,17 +378,32 @@ var Crypto = module.exports = {};
  * @method internalKeypair
  */
 Crypto.internalKeypair = function (options, callback) {
-    try {
-        var result = _syncInternalKeypair(
-            _toBuffer(options.secret),
-            _normalizeFormat(options.format || 'ES256')
-        );
-        if (callback) { callback(null, result); }
-        return Promise.resolve(result);
-    } catch (e) {
-        if (callback) { callback(e); }
-        return Promise.reject(e);
+    var format = _normalizeFormat(options.format || 'ES256');
+    var secret = _toBuffer(options.secret);
+    var p;
+
+    // Async paths — dynamic ESM imports or async derivation
+    if (format === 'ml-dsa-65') {
+        p = _asyncInternalKeypairPQ(secret);
+    } else if (format === 'eddsa') {
+        p = _asyncInternalKeypairEdDSA(secret);
+    } else if (format === 'sphincs128s') {
+        p = _asyncInternalKeypairSPHINCS(secret);
+    } else if (format === 'xmss20') {
+        p = _asyncInternalKeypairXMSS(secret);
+    } else {
+        try {
+            var result = _syncInternalKeypair(secret, format);
+            if (callback) { callback(null, result); }
+            return Promise.resolve(result);
+        } catch (e) {
+            if (callback) { callback(e); }
+            return Promise.reject(e);
+        }
     }
+
+    if (callback) { p.then(function (r) { callback(null, r); }).catch(callback); }
+    return p;
 };
 
 /**
@@ -328,17 +461,35 @@ Crypto.sign = function (options, callback) {
             return Promise.resolve(result);
         }
 
-        // p256 / ES256
-        var canonical  = _serialize({ domain: domain, primaryType: primaryType, types: types, message: message });
-        var digestArr  = nodeCrypto.createHash('sha256').update(Buffer.from(canonical, 'utf8')).digest();
+        // p256 / ES256 — Data.canonicalize(), not the local _serialize()
+        // (see the matching comment in Crypto.verify() for why).
+        var canonical  = Data.canonicalize({ domain: domain, primaryType: primaryType, types: types, message: message });
+        var canonBuf   = Buffer.from(canonical, 'utf8');
+        var digestArr  = nodeCrypto.createHash('sha256').update(canonBuf).digest();
 
-        // Import P-256 scalar via SEC1 DER, then sign(null,...) — no re-hashing
+        // Import P-256 scalar via SEC1 DER, then sign with the NAMED
+        // 'sha256' algorithm over the raw canonical bytes — NOT
+        // sign(null, preHashedDigest, ...). The browser signs via the
+        // vendored noble library, which for a pre-hashed digest expects
+        // (and produces) a signature over that digest taken as-is — but
+        // Node's sign(null, ...)/verify(null, ...) for EC keys does NOT
+        // reliably behave as "verify this raw digest, no hashing" the
+        // same way; it's merely self-consistent with Node's OWN sign(null,
+        // ...) (confirmed live: a Node-signed-and-Node-verified round trip
+        // with algorithm=null succeeded, but a noble-signed signature over
+        // the identical digest and key failed Node's verify(null, ...)
+        // every time, despite noble's own verify() accepting it as valid).
+        // Q.Crypto.OpenClaim's Node-side verify (classes/Q/Crypto/
+        // OpenClaim.js) already gets this right — nodeCrypto.verify(
+        // 'sha256', canonicalBytes, ...) — which is exactly why Drop
+        // registration (built on OpenClaim) has always worked while this
+        // function never had a real cross-language test until now.
         var ecdhP256   = nodeCrypto.createECDH('prime256v1');
         ecdhP256.setPrivateKey(kp.privateKey);
         var rawPubP256 = ecdhP256.getPublicKey();
         var sec1       = _buildP256Sec1(kp.privateKey, rawPubP256);
         var privKeyObj = nodeCrypto.createPrivateKey({ key: sec1, format: 'der', type: 'sec1' });
-        var derSig     = nodeCrypto.sign(null, digestArr, privKeyObj);
+        var derSig     = nodeCrypto.sign('sha256', canonBuf, privKeyObj);
 
         var res = {
             format:       'es256',
@@ -460,13 +611,19 @@ Crypto.verify = function (options, callback) {
         if (!options.publicKey) {
             throw new Error('Q.Crypto.verify: ES256 requires publicKey');
         }
-        var canonical  = _serialize({
+        // Data.canonicalize() (RFC 8785 / JCS) — not the local _serialize()
+        // below, which doesn't recurse into arrays (it falls back to plain
+        // JSON.stringify for them) and so isn't actually byte-identical to
+        // the browser's Q.Data.canonicalize()/PHP's Q_Data::canonicalize()
+        // in every case, only coincidentally for payloads whose arrays
+        // happen to contain no nested objects with out-of-order keys.
+        var canonical  = Data.canonicalize({
             domain:      options.domain || {},
             primaryType: options.primaryType,
             types:       options.types,
             message:     options.message
         });
-        var digestBufP = nodeCrypto.createHash('sha256').update(Buffer.from(canonical, 'utf8')).digest();
+        var canonBufV  = Buffer.from(canonical, 'utf8');
 
         var pubKeyObj  = nodeCrypto.createPublicKey({
             key:    _rawP256ToSpki(_toBuffer(options.publicKey)),
@@ -482,8 +639,16 @@ Crypto.verify = function (options, callback) {
         }
 
         try {
-            // verify(null,...) checks raw bytes without re-hashing — matches sign(null,...)
-            var verified = nodeCrypto.verify(null, digestBufP, pubKeyObj, sigBytes);
+            // 'sha256' + raw canonical bytes, NOT verify(null, preHashedDigest,
+            // ...) — see the matching comment in Crypto.sign()'s ES256 path
+            // for why: Node's null-algorithm EC verify doesn't reliably
+            // accept a signature produced by hashing the digest itself
+            // elsewhere (as the browser's noble-based signer does), even
+            // though it's internally self-consistent with Node's own
+            // null-algorithm signing. Naming the algorithm and handing Node
+            // the pre-digest bytes — exactly Q.Crypto.OpenClaim's Node-side
+            // verify's approach — is what's actually cross-compatible.
+            var verified = nodeCrypto.verify('sha256', canonBufV, pubKeyObj, sigBytes);
             if (callback) { callback(null, verified); }
             return Promise.resolve(verified);
         } catch (e) {

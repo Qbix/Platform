@@ -29,26 +29,15 @@ function _Q_autogrow(o) {
 		+ ' paste.Q_autogrow'
 		+ ' autogrowCheck';
 		
-	this.addClass('Q_autogrow_resizing');
+	this.addClass('Q_autogrow');
 
 	this.filter('textarea').each(function (i) {
 		var $t = $(this), t = this;
-		var val = '';
-		
+		var minWidth = _capMinWidth($t, o);
+
+		$t.addClass('Q_autogrow_resizing');
+		_applyTextareaMinWidth($t, minWidth);
 		var $p = _surroundPlaceholders.call($t);
-
-		t.style.resize = 'none';
-		t.style.overflow = 'hidden';
-
-		var tVal = t.value;
-		t.style.height = Math.max($t.state('Q/autogrow').minHeight || 0, 0) + 'px';
-		t.value = "W\nW\nW";
-		var H3 = t.scrollHeight;
-		t.value = "W\nW\nW\nW";
-		var H4 = t.scrollHeight;
-		var H = H4 - H3;
-		t.value = tVal;
-		tVal = null;
 
 		++p.count;
 		var $c = $t.closest('.Q_autogrow_container');
@@ -58,15 +47,20 @@ function _Q_autogrow(o) {
 			.append($p);
 		}
 		var c = $c[0];
-		c.style.padding = '0px';
-		c.style.margin = '0px';
 		
 		var visible = $t.is(":visible");
 		if (visible) {
 			$t.hide();
-			$c.width($t[0].style.width);
+			var styleWidth = $t[0].style.width;
+			var parsedWidth = styleWidth ? parseFloat(styleWidth) : 0;
+			if (styleWidth && styleWidth.indexOf('%') < 0 && parsedWidth >= minWidth) {
+				$c.width(styleWidth);
+			} else if (minWidth) {
+				$c.css('min-width', minWidth + 'px');
+			}
 			$t.show();
 		}
+		_applyTextareaMinWidth($t, minWidth);
 
 		$t.on('focus', function(){
 			t.startUpdating();
@@ -81,38 +75,47 @@ function _Q_autogrow(o) {
 				// it was probably removed
 				return;
 			}
+			_applyTextareaMinWidth($t, minWidth);
 			var minHeight = $t.state('Q/autogrow').minHeight || 0;
 			t.style.height = '0px';
-			var tH = t.scrollHeight; // + H;
+			var tH = t.scrollHeight;
 			t.style.height = Math.max(minHeight, tH) + 'px';
-			setTimeout(function () {
-				var h = $p.outerHeight(true);
-				c.style.height = h + 'px';
-				if (prevH && prevH != tH) {
-					var $sp = $(c.scrollingParent());
-					var st = $sp.scrollTop();
-					if (tH > prevH
-					|| st < $sp[0].scrollHeight - $sp[0].clientHeight) {
-						$sp.scrollTop(st + tH - prevH);
-					}
+			// Force layout so container height matches the new textarea height.
+			void c.offsetHeight;
+			var h = $p.outerHeight(true);
+			c.style.height = h + 'px';
+			if (prevH && prevH != tH) {
+				var $sp = $(c.scrollingParent());
+				var st = $sp.scrollTop();
+				if (tH > prevH
+				|| st < $sp[0].scrollHeight - $sp[0].clientHeight) {
+					$sp.scrollTop(st + tH - prevH);
 				}
-				if (prevH && tH && prevH != tH) {
-					Q.handle(o.onResize, $t, []);
-				}
-				prevH = tH;
-			}, 0)
+			}
+			if (prevH && tH && prevH != tH) {
+				Q.handle(o.onResize, $t, []);
+			}
+			prevH = tH;
 		};
 
 		this.startUpdating = function() {
 			$(this).off(possibleEvents).on(possibleEvents, updateHeight);
-			t.timeout1 = setTimeout(updateHeight, 0);
-			t.timeout2 = setTimeout(updateHeight, 100);
+			updateHeight();
+			// One deferred pass for late layout (fonts / placeholders / keyboard).
+			t.timeout1 = requestAnimationFrame
+				? requestAnimationFrame(updateHeight)
+				: setTimeout(updateHeight, 0);
 		};
 
 		this.stopUpdating = function(){
 			$(this).off(possibleEvents);
-			clearTimeout(t.timeout1);
-			clearTimeout(t.timeout2);
+			if (t.timeout1 != null) {
+				if (typeof cancelAnimationFrame === 'function') {
+					cancelAnimationFrame(t.timeout1);
+				}
+				clearTimeout(t.timeout1);
+				t.timeout1 = null;
+			}
 		};
 		
 		updateHeight();
@@ -121,84 +124,38 @@ function _Q_autogrow(o) {
 	this.filter('input:text').each(function() {
 		var $t = $(this);
 		var input = $t;
-		var minWidth = (typeof o.minWidth === 'string')
-			? ($t.parent().children(o.minWidth)[0] || 20)
-			: o.minWidth || 20;
-		if (minWidth && Q.instanceOf(minWidth, Element)) {
-			var $testSubject = $('<div class="Q_tester"/>').css({
-				position: 'absolute',
-				top: -9999,
-				left: -9999,
-				visibility: 'hidden',
-				'pointer-events': 'none',
-				width: 'auto',
-				'max-width': 'none',
-				'max-height': 'none',
-				whiteSpace: 'nowrap'
-			}).appendTo('body');
-			var cs = minWidth.computedStyle();
-			$testSubject.css({
-				fontSize: cs.fontSize,
-				fontFamily: cs.fontFamily,
-				fontWeight: cs.fontWeight,
-				letterSpacing: cs.letterSpacing,
-				padding: cs.padding,
-				margin: cs.margin,
-			})
-			$testSubject.html(minWidth.innerHTML);
-			minWidth = $testSubject.outerWidth(true);
-			$testSubject.remove();
-		}
-		var val = '';
+		var minWidth = _resolveMinWidth($t, o);
 		function updateWidth() {
-			val = input.val();
+			var val = input.val();
 			if (!val) {
 				val = input.attr('placeholder') || '';
 			}
 
-			// Enter new content into testSubject
 			var escaped = val.encodeHTML();
 			var $testSubject = $('<div class="Q_tester"/>').css({
-				position: 'absolute',
-				top: -9999,
-				left: -9999,
-				visibility: 'hidden',
-				'pointer-events': 'none',
-				width: 'auto',
-				'max-width': 'none',
-				'max-height': 'none',
-				whiteSpace: 'nowrap',
 				fontSize: input.css('fontSize'),
 				fontFamily: input.css('fontFamily'),
 				fontWeight: input.css('fontWeight'),
 				letterSpacing: input.css('letterSpacing'),
 				padding: input.css('padding'),
-				margin: input.css('margin'),
-				whiteSpace: 'nowrap'
+				margin: input.css('margin')
 			}).appendTo('body');
 			$testSubject.html(escaped);
 
-			// Calculate new width + whether to change
 			var testerWidth = $testSubject.outerWidth(true);
 			$testSubject.remove();
 			var newWidth = Math.max(testerWidth + o.comfortZone, minWidth);
 			var currentWidth = input.outerWidth(true);
-			var maxWidth = (typeof o.maxWidth === 'string')
-				? $t.closest(o.maxWidth)[0]
-				: o.maxWidth;
+			var maxWidth = _resolveMaxWidth($t, o);
 			if (maxWidth) {
-				maxWidth = Q.instanceOf(maxWidth, Element)
-					? $(maxWidth).innerWidth()
-					: maxWidth;
 				newWidth = Math.min(newWidth, maxWidth);
 			}
 			var isValidWidthChange = (
 				(newWidth < currentWidth && newWidth >= minWidth) || (newWidth > minWidth)
 			);
 
-			$container = input.parent('.Q_placeholders_container');
+			var $container = input.parent('.Q_placeholders_container');
 
-			// Animate width
 			if (isValidWidthChange) {
 				input.add($container).width(newWidth);
 				Q.handle(o.onResize, $t, [newWidth]);
@@ -244,6 +201,75 @@ var p = {
 	count: 0
 }
 
+/**
+ * Resolve minWidth option to a pixel number.
+ * Supports a number, Element, or selector (e.g. '.Q_placeholder') relative to the field's parent.
+ */
+function _resolveMinWidth($t, o) {
+	var minWidth = (typeof o.minWidth === 'string')
+		? ($t.parent().children(o.minWidth)[0] || 20)
+		: o.minWidth || 20;
+	if (minWidth && Q.instanceOf(minWidth, Element)) {
+		var cs = minWidth.computedStyle();
+		var $testSubject = $('<div class="Q_tester"/>').css({
+			fontSize: cs.fontSize,
+			fontFamily: cs.fontFamily,
+			fontWeight: cs.fontWeight,
+			letterSpacing: cs.letterSpacing,
+			padding: cs.padding,
+			margin: cs.margin
+		}).appendTo('body');
+		$testSubject.html(minWidth.innerHTML);
+		minWidth = $testSubject.outerWidth(true);
+		$testSubject.remove();
+	}
+	return minWidth || 20;
+}
+
+/**
+ * Resolve maxWidth option to a pixel number (or 0 if none).
+ */
+function _resolveMaxWidth($t, o) {
+	var maxWidth = (typeof o.maxWidth === 'string')
+		? $t.closest(o.maxWidth)[0]
+		: o.maxWidth;
+	if (!maxWidth) {
+		return 0;
+	}
+	return Q.instanceOf(maxWidth, Element)
+		? $(maxWidth).innerWidth()
+		: maxWidth;
+}
+
+function _capMinWidth($t, o) {
+	var minWidth = _resolveMinWidth($t, o);
+	var maxWidth = _resolveMaxWidth($t, o);
+	if (maxWidth) {
+		minWidth = Math.min(minWidth, maxWidth);
+	}
+	return minWidth;
+}
+
+/**
+ * Apply placeholder-based min-width to textarea and its placeholders container.
+ */
+function _applyTextareaMinWidth($t, minWidth) {
+	if (!minWidth) {
+		return;
+	}
+	var $container = $t.closest('.Q_placeholders_container');
+	var css = { 'min-width': minWidth + 'px' };
+	$t.css(css);
+	if ($container.length) {
+		$container.css(css);
+		var w = parseFloat($container[0].style.width);
+		if ($container[0].style.width && $container[0].style.width.indexOf('%') < 0
+		&& w > 0 && w < minWidth) {
+			$container.css('width', minWidth + 'px');
+		}
+	}
+}
+
 function _surroundPlaceholders() {
 	var $container = this.closest('.Q_placeholders_container');
 	if (!$container.length || !$(this).is('textarea')) {
@@ -254,11 +280,14 @@ function _surroundPlaceholders() {
 	var h = $placeholder[0].style.height;
 	$placeholder[0].style.height = 'auto';
 	var $t = $(this);
-	setTimeout(function () {
-		$t.add($container).css('min-height', $placeholder.outerHeight() + 'px');
-		$placeholder[0].style.height = h;
-		$t.removeClass('Q_autogrow_resizing');
-	}, 0);
+	var state = $t.state('Q/autogrow') || {};
+	var minWidth = _capMinWidth($t, state);
+	_applyTextareaMinWidth($t, minWidth);
+	// Force layout after min-width / height:auto before measuring placeholder.
+	void $placeholder[0].offsetHeight;
+	$t.add($container).css('min-height', $placeholder.outerHeight() + 'px');
+	$placeholder[0].style.height = h;
+	$t.removeClass('Q_autogrow_resizing');
 	return $container;
 }
 

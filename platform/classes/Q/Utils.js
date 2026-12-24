@@ -18,49 +18,73 @@ var Db_Mysql = Q.require('Db/Mysql');
  */
 var Utils = {};
 
-/**
- * Generate a local secret that is stable but hard to guess from outside.
- * Mirrors Q_Utils::generateLocalSecret() in PHP.
- * @method generateLocalSecret
- * @private
- * @return {string}
- */
-function generateLocalSecret() {
-	var os = require('os');
-	var child_process = require('child_process');
-
-	var parts = [
-		os.hostname(),
-		process.platform === 'win32' ? 'WINNT' : os.type(),
-		Q.app.DIR
-	];
-
+function readEntropy(filename) {
+	var entropy;
 	try {
-		if (process.platform === 'win32') {
-			try {
-				var output = child_process.execSync(
-					'reg query "HKLM\\SOFTWARE\\Microsoft\\Cryptography" /v MachineGuid',
-					{
-						encoding: 'utf8',
-						stdio: ['ignore', 'pipe', 'ignore']
-					}
-				);
+		entropy = fs.readFileSync(filename, 'utf8').trim();
+	} catch (e) {
+		if (e.code === 'ENOENT') {
+			return null;
+		}
+		throw e;
+	}
+	if (!/^[0-9a-f]{64}$/.test(entropy)) {
+		throw new Error(filename + ' should contain 64 hex characters. Delete it to generate new entropy.');
+	}
+	return entropy;
+}
 
-				var m = output.match(/MachineGuid\s+REG_SZ\s+([^\r\n]+)/i);
-				if (m) {
-					parts.push(m[1].trim());
-				}
-			} catch (e) {}
-		} else {
-			if (fs.existsSync('/etc/machine-id')) {
-				parts.push(fs.readFileSync('/etc/machine-id', 'utf8').trim());
+/**
+ * Reads the stored entropy from LOCAL_DIR/Q/entropy, creating it if missing.
+ * The file is written to a temporary name and then hard-linked into place,
+ * so concurrent PHP and Node.js processes never see a partial file and
+ * all end up reading the value that won the race.
+ * @method localEntropy
+ * @private
+ * @return {string} 64 hex characters
+ */
+function localEntropy() {
+	var dir = path.join(Q.app.LOCAL_DIR, 'Q');
+	var filename = path.join(dir, 'entropy');
+	var entropy = readEntropy(filename);
+	if (entropy) {
+		return entropy;
+	}
+	fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+	var tmp = filename + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
+	fs.writeFileSync(tmp, crypto.randomBytes(32).toString('hex') + "\n", {flag: 'wx', mode: 0o600});
+	try {
+		try {
+			fs.linkSync(tmp, filename);
+		} catch (e) {
+			if (!fs.existsSync(filename)) {
+				fs.renameSync(tmp, filename); // filesystems without hard links
 			}
 		}
-	} catch (e) {}
+	} finally {
+		try { fs.unlinkSync(tmp); } catch (e) {}
+	}
+	return readEntropy(filename);
+}
 
-	return crypto.createHash('sha256')
-		.update(parts.join("\t"))
-		.digest('hex');
+var _localSecret = null;
+
+/**
+ * Generate a local secret from random entropy that is created once per
+ * installation and stored in LOCAL_DIR/Q/entropy. The result is memoized
+ * for the life of the process. Mirrors Q_Utils::generateLocalSecret() in PHP,
+ * which reads the same file and derives the same value.
+ * @method generateLocalSecret
+ * @private
+ * @return {string} 64 hex characters
+ */
+function generateLocalSecret() {
+	if (!_localSecret) {
+		_localSecret = crypto.createHmac('sha256', localEntropy())
+			.update('Q/Utils/generateLocalSecret')
+			.digest('hex');
+	}
+	return _localSecret;
 }
 
 /**
@@ -444,7 +468,7 @@ Utils.queryExternal = function(handler, data, url, headers, callback) {
 		servers = url + tail;
 	}
 
-	var p = Utils.post(servers, data, query, null, headers)
+	var p = Utils.post(servers, Q.extend({}, data, query), null, headers)
 	.then(function(res) {
 		var d;
 		try { d = JSON.parse(res); } catch(e) { throw e; }
@@ -1170,7 +1194,7 @@ function _dump_log(phase, onsuccess) {
  */
 Utils.splitId = function(id, lengths, delimiter, internalDelimiter, checkRegEx) {
 	if (checkRegEx === undefined) {
-		checkRegEx = new RegExp('^[a-zA-Z0-9\\.\\-\\_]{1,31}$');
+		checkRegEx = new RegExp('^[a-zA-Z0-9\\.\\-\\_~]{1,63}$');
 	}
 	if (checkRegEx) {
 		if (!id || !id.match(checkRegEx)) {

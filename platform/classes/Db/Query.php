@@ -878,9 +878,7 @@ abstract class Db_Query extends Db_Expression
 				);
 			}
 		}
-		foreach ($this->replacements as $k => $v) {
-			$repres = str_replace($k, $v, $repres);
-		}
+		$repres = $this->applyReplacements($repres);
 		if (isset($callback)) {
 			$args = array($repres);
 			Q::call($callback, $args);
@@ -1385,6 +1383,7 @@ abstract class Db_Query extends Db_Expression
 							$this->parameters, $table->parameters
 						);
 					} else {
+						$table = static::quotedTable($table);
 						$table_string = is_int($alias) ? "$table" : "$table $as $alias";
 					}
 					if ($repeat and in_array($table_string, $prev_tables_list)) {
@@ -1404,6 +1403,7 @@ abstract class Db_Query extends Db_Expression
 			if (! is_string($tables)) {
 				throw new Exception("The tables to select from need to be specified correctly.", -1);
 			}
+			$tables = static::quotedTable($tables);
 
 			if (empty($this->clauses['FROM'])) {
 				$this->clauses['FROM'] = $tables;
@@ -1474,6 +1474,7 @@ abstract class Db_Query extends Db_Expression
 			throw new Exception("The JOIN condition needs to be specified correctly.", -1);
 		}
 
+		$table = static::quotedTable($table);
 		$join = "$join_type JOIN $table ON ($condition)";
 
 		if (empty($this->clauses['JOIN'])) {
@@ -2516,6 +2517,102 @@ abstract class Db_Query extends Db_Expression
 	}
 
 	/**
+	 * Quotes $expression if it is a bare identifier, and otherwise returns it
+	 * untouched.
+	 * @method quotedIfBare
+	 * @static
+	 * @param {string} $expression
+	 * @return {string}
+	 */
+	static function quotedIfBare($expression)
+	{
+		return preg_match('/^[A-Za-z0-9_$-]+$/', $expression)
+			? static::quoted($expression)
+			: $expression;
+	}
+
+	/**
+	 * Quotes a table reference of the form "name", "dbname.name", or either of
+	 * those followed by an alias, and returns anything else untouched.
+	 *
+	 * Generated Base_* classes build their table reference by concatenation --
+	 * $db->dbName().'.'.$table_name.$alias -- so a database name that is not a
+	 * bare identifier (a hyphen, a reserved word) produced invalid SQL:
+	 *
+	 *     SELECT identifier, userId FROM my-app.users_identify WHERE ...
+	 *
+	 * Only the leading run of bare, dot-separated identifiers is quoted, and
+	 * only when the whole expression is one of those optionally followed by
+	 * whitespace and an alias. A subquery, a comma-separated list, an
+	 * already-quoted name, or anything else carrying punctuation is returned
+	 * exactly as it came in -- including the "{{dbname}}.{{prefix}}x" token
+	 * form, which applyReplacements() quotes instead.
+	 * @method quotedTable
+	 * @static
+	 * @param {string|Db_Expression} $expression
+	 * @return {string|Db_Expression}
+	 */
+	static function quotedTable($expression)
+	{
+		if (!is_string($expression)) {
+			return $expression;
+		}
+		if (!preg_match(
+			'/^([A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*)(\s[\s\S]*)?$/',
+			$expression, $matches
+		)) {
+			return $expression;
+		}
+		$parts = explode('.', $matches[1]);
+		foreach ($parts as $i => $part) {
+			$parts[$i] = static::quoted($part);
+		}
+		return implode('.', $parts)
+			. (isset($matches[2]) ? $matches[2] : '');
+	}
+
+	/**
+	 * Substitutes {{dbname}}, {{prefix}} and the other replacements into
+	 * generated SQL. A table reference of the shape "{{dbname}}.{{prefix}}base"
+	 * is two bare identifiers, so both halves are quoted here.
+	 *
+	 * The values in $this->replacements are deliberately left unquoted: the
+	 * sharding code substitutes them into a table name and compares the result
+	 * against the dbTable it sends to node.js.
+	 * @method applyReplacements
+	 * @protected
+	 * @param {string} $sql
+	 * @return {string}
+	 */
+	protected function applyReplacements($sql)
+	{
+		if (isset($this->replacements['{{dbname}}'])) {
+			$dbname = $this->replacements['{{dbname}}'];
+			if (isset($this->replacements['{{prefix}}'])) {
+				$prefix = $this->replacements['{{prefix}}'];
+				$class = get_called_class();
+				$sql = preg_replace_callback(
+					'/\{\{dbname\}\}\.\{\{prefix\}\}([A-Za-z0-9_$]+)/',
+					function ($m) use ($dbname, $prefix, $class) {
+						return call_user_func(array($class, 'quotedIfBare'), $dbname)
+							. '.' . call_user_func(
+								array($class, 'quotedIfBare'), $prefix.$m[1]
+							);
+					},
+					$sql
+				);
+			}
+			$sql = str_replace(
+				'{{dbname}}.', static::quotedIfBare($dbname).'.', $sql
+			);
+		}
+		foreach ($this->replacements as $k => $v) {
+			$sql = str_replace($k, $v, $sql);
+		}
+		return $sql;
+	}
+
+	/**
 	 * Return a Db_Expression for the lesser of two values.
 	 * MySQL uses LEAST(); SQLite uses MIN() — adapters override this.
 	 * @method least
@@ -2815,6 +2912,13 @@ abstract class Db_Query extends Db_Expression
 		// straight into the query parameters, and without this MariaDB sees a
 		// plain '[0.1,...]' string and rejects it as an invalid vector value.
 		$this->vectorParametersPrepare();
+		// A write invalidates any cached reads of the tables it touches.
+		// Without this the static result cache is never cleared, so a
+		// write followed by a read of the same rows in one process returns
+		// the pre-write data, with no error. Scoped to the affected tables
+		// rather than the whole connection so read-heavy paths keep their
+		// cache. Set Db::allowCaching(false) to opt out of caching entirely.
+		$this->cacheClearForWrite();
 		if (class_exists('Q')) {
 			/**
 			 * @event Db/query/execute {before}
@@ -3995,6 +4099,145 @@ abstract class Db_Query extends Db_Expression
 	 * @type array
 	 */
 	static $cache = array();
+
+	/**
+	 * If this query writes, drop cached reads of the tables it affects.
+	 * @method cacheClearForWrite
+	 * @protected
+	 * @return {integer} how many cache entries were removed
+	 */
+	protected function cacheClearForWrite()
+	{
+		switch ($this->type) {
+			case Db_Query::TYPE_INSERT:
+			case Db_Query::TYPE_UPDATE:
+			case Db_Query::TYPE_DELETE:
+				break;
+			case Db_Query::TYPE_RAW:
+				// only raw statements that actually modify something
+				$sql = isset($this->clauses['RAW']) ? $this->clauses['RAW'] : '';
+				if (!preg_match('/^\s*(INSERT|UPDATE|DELETE|REPLACE|TRUNCATE|ALTER|DROP|CREATE)\b/i', $sql)) {
+					return 0;
+				}
+				break;
+			default:
+				return 0;
+		}
+		$conn = $this->db ? $this->db->connectionName() : null;
+		if (!isset($conn) or !isset(self::$cache[$conn])) {
+			return 0;
+		}
+		$tables = $this->tablesAffected();
+		return $tables
+			? self::cacheClear($conn, $tables)
+			: self::cacheClear($conn);   // unknown target: clear the connection
+	}
+
+	/**
+	 * Best-effort list of tables this query writes to, used to scope cache
+	 * invalidation. Returns an empty array when it cannot tell, and the caller
+	 * then clears the whole connection rather than risk a stale read.
+	 * @method tablesAffected
+	 * @return {array}
+	 */
+	function tablesAffected()
+	{
+		$tables = array();
+		foreach (array('INTO', 'UPDATE', 'FROM') as $clause) {
+			if (empty($this->clauses[$clause])) {
+				continue;
+			}
+			$c = $this->clauses[$clause];
+			if (is_array($c)) {
+				$c = implode(' ', $c);
+			}
+			foreach (preg_split('/\s*,\s*/', (string)$c) as $piece) {
+				$piece = trim($piece);
+				if ($piece === '') {
+					continue;
+				}
+				// strip an alias and any quoting
+				$piece = preg_split('/\s+/', $piece);
+				$piece = str_replace(array('`', '"'), '', $piece[0]);
+				if ($piece !== '') {
+					$tables[] = $piece;
+				}
+			}
+		}
+		if (!$tables and $this->type === Db_Query::TYPE_RAW) {
+			$sql = isset($this->clauses['RAW']) ? $this->clauses['RAW'] : '';
+			if (preg_match('/\b(?:INTO|UPDATE|FROM|TABLE)\s+[`"]?([A-Za-z0-9_\.]+)/i', $sql, $m)) {
+				$tables[] = $m[1];
+			}
+		}
+		return array_values(array_unique($tables));
+	}
+
+	/**
+	 * Clears cached query results.
+	 *
+	 * The cache is keyed by connection name and then by the fully substituted
+	 * SQL, and nothing clears it on its own -- so a write followed by a read of
+	 * the same rows in one process returns the pre-write data. Call this after
+	 * writing, or use Db_Query::cacheClearAll() between units of work.
+	 *
+	 * @method cacheClear
+	 * @static
+	 * @param {string} [$connName=null] Limit to one connection. Null clears every connection.
+	 * @param {string|array} [$tables=null] Limit to entries whose SQL mentions
+	 *  any of these tables. Null clears every entry for the connection.
+	 *  Matching is textual on the built SQL, so pass the real table name
+	 *  including its prefix.
+	 * @return {integer} how many cache entries were removed
+	 */
+	static function cacheClear($connName = null, $tables = null)
+	{
+		if (!isset($connName)) {
+			$removed = 0;
+			foreach (array_keys(self::$cache) as $c) {
+				$removed += self::cacheClear($c, $tables);
+			}
+			return $removed;
+		}
+		if (!isset(self::$cache[$connName])) {
+			return 0;
+		}
+		if (!isset($tables)) {
+			$removed = count(self::$cache[$connName]);
+			unset(self::$cache[$connName]);
+			return $removed;
+		}
+		if (!is_array($tables)) {
+			$tables = array($tables);
+		}
+		$removed = 0;
+		foreach (array_keys(self::$cache[$connName]) as $sql) {
+			foreach ($tables as $table) {
+				if ($table !== '' and strpos($sql, $table) !== false) {
+					unset(self::$cache[$connName][$sql]);
+					++$removed;
+					break;
+				}
+			}
+		}
+		if (empty(self::$cache[$connName])) {
+			unset(self::$cache[$connName]);
+		}
+		return $removed;
+	}
+
+	/**
+	 * Empties the entire query result cache, for every connection.
+	 * @method cacheClearAll
+	 * @static
+	 * @return {integer} how many connections' caches were dropped
+	 */
+	static function cacheClearAll()
+	{
+		$n = count(self::$cache);
+		self::$cache = array();
+		return $n;
+	}
 	
 	public $cachedShardIndex = null;
 

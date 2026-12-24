@@ -23,6 +23,9 @@ Q.exports(function (Q) {
 	 * ones in a multisig claim without disturbing them.
 	 *
 	 * @static
+	 * Use SLH-DSA-128S for SLH-DSA-SHA2-128s (SPHINCS+) signatures.
+	 * The existing data:key/sphincs128s URI is retained for claim compatibility.
+	 *
 	 * @method sign
 	 *
 	 * @param  {Object}     claim             OCP claim object
@@ -34,70 +37,82 @@ Q.exports(function (Q) {
 	return function Q_Crypto_OpenClaim_sign(claim, secret, existing) {
 
 		existing = existing || {};
+		var format = (existing.format || "ES384").toUpperCase();
 
 		_validateNumbers(claim);
 
-		// Load noble p256, derive keypair, build SPKI key URI — all chained Promises
-		return Q.Promise.resolve(
-			import(Q.url("{{Q}}/src/js/crypto/nist.js"))
-		).then(function (noble) {
+		// ── Unified path: delegate raw signing to Q.Crypto.signRaw ──────
+		return Q.Crypto.internalKeypair({
+			secret: secret,
+			format: format
+		}).then(function (kp) {
 
-			return Q.Crypto.internalKeypair({
-				secret: secret,
-				format: "ES256"
-			}).then(function (kp) {
+			// Build key URI from public key (format-specific encoding)
+			return _publicKeyToKeyString(kp.publicKey, format).then(function (signerKey) {
 
-				// Build the SPKI-based key URI from the raw uncompressed public key
-				return _rawPublicKeyToKeyString(kp.publicKey).then(function (signerKey) {
+				var keys = _toArray(existing.keys != null ? existing.keys : claim.key);
+				var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
 
-					// Merge into sorted key+sig state
-					var keys = _toArray(existing.keys != null ? existing.keys : claim.key);
-					var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+				_ensureStringKeys(keys);
+				_ensureUniqueKeys(keys);
+				if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
 
-					_ensureStringKeys(keys);
-					_ensureUniqueKeys(keys);
-					if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+				var state = _buildSortedState(keys, sigs);
 
-					var state = _buildSortedState(keys, sigs);
+				var tmp = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
 
-					// Canonicalize (RFC 8785, sig stripped)
-					var tmp = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+				return Q.Crypto.OpenClaim.canonicalize(tmp).then(function (canon) {
 
-					return Q.Crypto.OpenClaim.canonicalize(tmp).then(function (canon) {
+					var canonBytes = new TextEncoder().encode(canon);
 
-						var data = new TextEncoder().encode(canon);
+					return Q.Crypto.signRaw({
+						data:      canonBytes,
+						secret:    secret,
+						format:    format,
+						xmssState: existing.xmssState
+					}).then(function (result) {
 
-						// SHA-256 of canonical bytes — noble.p256.sign takes pre-hashed digest
-						return crypto.subtle.digest("SHA-256", data).then(function (digestBuffer) {
+						var idx = state.keys.indexOf(signerKey);
+						state.signatures[idx] = Q.Data.toBase64(result.signature);
 
-							var digest = new Uint8Array(digestBuffer);
-
-							// Sign with noble p256 — produces Signature object
-							// .normalizeS() enforces low-S (required for OpenClaim interop)
-							var sig     = noble.p256.sign(digest, kp.privateKey).normalizeS();
-							var sigBytes = new Uint8Array(64);
-
-							// r and s as 32-byte big-endian — raw r||s format (not DER)
-							var rHex = sig.r.toString(16).padStart(64, "0");
-							var sHex = sig.s.toString(16).padStart(64, "0");
-							for (var i = 0; i < 32; i++) {
-								sigBytes[i]      = parseInt(rHex.slice(i * 2, i * 2 + 2), 16);
-								sigBytes[i + 32] = parseInt(sHex.slice(i * 2, i * 2 + 2), 16);
-							}
-
-							var idx = state.keys.indexOf(signerKey);
-							state.signatures[idx] = Q.Data.toBase64(sigBytes);
-
-							return Object.assign({}, claim, {
-								key: state.keys,
-								sig: state.signatures
-							});
+						return Object.assign({}, claim, {
+							key: state.keys,
+							sig: state.signatures
 						});
 					});
 				});
 			});
 		});
 	};
+
+	// ── Key URI construction ─────────────────────────────────────────────────
+
+	/**
+	 * Build a data:key/... URI from a public key, format-specific encoding.
+	 * Returns a Promise (ES256 needs SubtleCrypto for SPKI export).
+	 */
+	function _publicKeyToKeyString(publicKey, format) {
+		if (format === "ML-DSA-65") {
+			return Q.Promise.resolve("data:key/ml-dsa-65;base64," + Q.Data.toBase64(publicKey));
+		}
+		if (format === "EDDSA") {
+			return Q.Promise.resolve("data:key/eddsa;base64," + Q.Data.toBase64(publicKey));
+		}
+		if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
+			return Q.Promise.resolve("data:key/sphincs128s;base64," + Q.Data.toBase64(publicKey));
+		}
+		if (format === "XMSS20") {
+			return Q.Promise.resolve("data:key/xmss20;base64," + Q.Data.toBase64(publicKey));
+		}
+		if (format === "ES384") {
+			return _rawPublicKeyToKeyString384(publicKey);
+		}
+		if (format === "EIP712") {
+			return Q.Promise.resolve("data:key/eip712," + publicKey);
+		}
+		// ES256: SPKI DER wrapping
+		return _rawPublicKeyToKeyString(publicKey);
+	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -170,6 +185,20 @@ Q.exports(function (Q) {
 			return crypto.subtle.exportKey("spki", cryptoKey);
 		}).then(function (spkiBuffer) {
 			return "data:key/es256;base64," + Q.Data.toBase64(new Uint8Array(spkiBuffer));
+		});
+	}
+
+	function _rawPublicKeyToKeyString384(rawPublicKey) {
+		return crypto.subtle.importKey(
+			"raw",
+			rawPublicKey,
+			{ name: "ECDSA", namedCurve: "P-384" },
+			true,
+			["verify"]
+		).then(function (cryptoKey) {
+			return crypto.subtle.exportKey("spki", cryptoKey);
+		}).then(function (spkiBuffer) {
+			return "data:key/es384;base64," + Q.Data.toBase64(new Uint8Array(spkiBuffer));
 		});
 	}
 

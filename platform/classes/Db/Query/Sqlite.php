@@ -122,9 +122,12 @@ class Db_Query_Sqlite extends Db_Query implements Db_Query_Interface
                 $tableName = trim($tnm[1]);
             }
             if ($tableName) {
-                $bare = preg_replace('/^(main\.|{{dbname}}\.|\w+\.)/', '', $tableName);
+                // Strip quotes first, then strip schema prefix
+                $stripped = str_replace('"', '', $tableName);
+                $stripped = str_replace('`', '', $stripped);
+                $bare = preg_replace('/^(main\.|{{dbname}}\.|\w+\.)/', '', $stripped);
                 $bare = str_replace('{{prefix}}', $this->db->prefix, $bare);
-                $bare = trim($bare, '`"');
+                $bare = trim($bare);
                 try {
                     $cols = $this->db->rawQuery("PRAGMA table_info(\"$bare\")")
                         ->execute()->fetchAll(\PDO::FETCH_ASSOC);

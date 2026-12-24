@@ -7,8 +7,13 @@ Q.exports(function (Q) {
 	 * It performs protocol-level typed signing (not raw message signing).
 	 *
 	 * Supported formats:
-	 * - "ES256"  → NIST P-256 + SHA-256 (Q-native)
-	 * - "EIP712" → secp256k1 + keccak256 (Ethereum-style, full EIP-712 encoding)
+	 * - "ES256"      → NIST P-256 + SHA-256 (Q-native)
+	 * - "ES384"      → NIST P-384 + SHA-384 (high-assurance classical)
+	 * - "EIP712"     → secp256k1 + keccak256 (Ethereum-style, full EIP-712 encoding)
+	 * - "EDDSA"      → Ed25519 (signs canonical bytes directly)
+	 * - "ML-DSA-65"  → FIPS 204 post-quantum (signs canonical bytes directly)
+	 * - "SLH-DSA-128S" → stateless post-quantum (signs canonical bytes directly)
+	 * - "XMSS20"     → XMSS-SHA2-20-256 (stateful, signs canonical bytes directly)
 	 *
 	 * SECURITY PROPERTIES:
 	 * - Secret is never stored
@@ -80,8 +85,8 @@ Q.exports(function (Q) {
 				if (format === "EIP712") {
 
 					const [{ hashTypedData }, secp] = await Promise.all([
-						import(Q.url("{{Q}}/src/js/crypto/eip712.js")),
-						import(Q.url("{{Q}}/src/js/crypto/secp256k1.js"))
+						import(Q.url("{{Q}}/js/crypto/eip712.js")),
+						import(Q.url("{{Q}}/js/crypto/curves/secp256k1.js"))
 					]);
 
 					// Single source of truth for EIP-712 digest —
@@ -93,24 +98,17 @@ Q.exports(function (Q) {
 						options.types
 					);
 
-					const sig = secp.secp256k1.sign(digestBytes, kp.privateKey, {
-						recovered: true,
-						der: false
+					// format: 'recovered' returns recovery-byte || r(32) || s(32),
+					// already low-S by default (defaultSigOpts.lowS is true).
+					// prehash:false — digestBytes is already the EIP-712 keccak256
+					// digest; noble's default (prehash:true) would hash it again
+					// with sha256, breaking compatibility with ecrecover/PHP.
+					const recoveredBytes = secp.secp256k1.sign(digestBytes, kp.privateKey, {
+						format: 'recovered',
+						prehash: false
 					});
-
-					let compact, recovery;
-
-					if (Array.isArray(sig)) {
-						compact  = sig[0];
-						recovery = sig[1];
-					} else {
-						compact  = sig.signature;
-						recovery = sig.recovery;
-					}
-
-					if (!(compact instanceof Uint8Array)) {
-						compact = new Uint8Array(compact);
-					}
+					const recovery = recoveredBytes[0];
+					const compact  = recoveredBytes.slice(1);
 
 					// Ethereum-style: r||s||v  (v = 27 + recovery)
 					const signature = new Uint8Array(65);
@@ -137,7 +135,19 @@ Q.exports(function (Q) {
 				 * ES256 (P-256 + SHA-256)
 				 * ================================================= */
 
-				// Canonical JSON payload — must match Q_Crypto::sign() in PHP exactly
+				if (format === "ES256") {
+				// Canonical JSON payload — must match Q_Crypto::sign() in PHP exactly.
+				// Q.Data.canonicalize() (RFC 8785 / JCS, byte-identical across
+				// browser/Node/PHP) is the only function in this codebase that
+				// actually does that. Q.serialize() was used here previously —
+				// despite the name, it builds a URL query string
+				// (Q.queryString(...).replace(...)), completely unrelated to
+				// JSON canonicalization, so every ES256 signature ever
+				// produced here was computed over the wrong bytes and could
+				// never match a correct verifier's recomputed digest.
+				// Confirmed live: a statement signed this way failed
+				// Q.Crypto.verify() even though the parent/secretHash fields
+				// (hashed directly, no serialize() involved) matched exactly.
 				const payload = {
 					domain:      domain,
 					primaryType: options.primaryType,
@@ -145,24 +155,30 @@ Q.exports(function (Q) {
 					message:     options.message
 				};
 
-				const canonical   = Q.serialize(payload);
+				const canonical   = Q.Data.canonicalize(payload);
 				const msgBytes    = new TextEncoder().encode(canonical);
 				const digestBytes = await Q.Data.digest("SHA-256", msgBytes);
 
 				const noble = await import(
-					Q.url("{{Q}}/src/js/crypto/nist.js")
+					Q.url("{{Q}}/js/crypto/curves/nist.js")
 				);
 				const { encodeEcdsaDer } = await import(
-					Q.url("{{Q}}/src/js/crypto/encoder.js")
+					Q.url("{{Q}}/js/crypto/encoder.js")
 				);
 
-				const sig = noble.p256
-					.sign(digestBytes, kp.privateKey)
-					.normalizeS();
+				// Default format is 'compact' (r(32)||s(32)), already low-S
+				// by default (defaultSigOpts.lowS is true) — no separate
+				// normalize step needed. prehash:false because digestBytes is
+				// already SHA-256(canonical) — noble's default (prehash:true)
+				// would hash it a second time, which would never verify
+				// against verify.js's WebCrypto path (which hashes once).
+				const sigBytes = noble.p256.sign(digestBytes, kp.privateKey, {
+					prehash: false
+				});
 
 				const signatureDer = encodeEcdsaDer(
-					bigIntTo32Bytes(sig.r),
-					bigIntTo32Bytes(sig.s)
+					sigBytes.slice(0, 32),
+					sigBytes.slice(32, 64)
 				);
 
 				resolve({
@@ -177,24 +193,216 @@ Q.exports(function (Q) {
 					publicKey:    kp.publicKey
 				});
 
+				return;
+			}
+
+			/* =================================================
+			 * ES384 (P-384 + SHA-384)
+			 * ================================================= */
+			if (format === "ES384") {
+
+				const payload384 = {
+					domain:      domain,
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+
+				const canonical384   = Q.Data.canonicalize(payload384);
+				const msgBytes384    = new TextEncoder().encode(canonical384);
+				const digestBytes384 = new Uint8Array(
+					await crypto.subtle.digest("SHA-384", msgBytes384)
+				);
+
+				const noble384 = await import(
+					Q.url("{{Q}}/js/crypto/curves/nist.js")
+				);
+				const { encodeEcdsaDer: encodeDer384 } = await import(
+					Q.url("{{Q}}/js/crypto/encoder.js")
+				);
+
+				const sigBytes384 = noble384.p384.sign(digestBytes384, kp.privateKey, {
+					prehash: false
+				});
+
+				// P-384 r and s are each 48 bytes
+				const signatureDer384 = encodeDer384(
+					sigBytes384.slice(0, 48),
+					sigBytes384.slice(48, 96)
+				);
+
+				resolve({
+					format:       "es384",
+					curve:        "p384",
+					hashAlg:      "sha384",
+					domain:       domain,
+					primaryType:  options.primaryType,
+					digest:       Q.Data.toHex(digestBytes384),
+					signature:    signatureDer384,
+					signatureHex: Q.Data.toHex(signatureDer384),
+					publicKey:    kp.publicKey
+				});
+
+				return;
+			}
+
+			/* =================================================
+			 * EdDSA (Ed25519 — signs canonical bytes directly)
+			 * ================================================= */
+			if (format === "EDDSA") {
+
+				const payload = {
+					domain:      domain,
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical  = Q.Data.canonicalize(payload);
+				const canonBytes = new TextEncoder().encode(canonical);
+
+				// Import 32-byte seed as PKCS8 DER Ed25519 private key
+				const pkcs8Hdr = new Uint8Array([
+					0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x70,
+					0x04,0x22,0x04,0x20
+				]);
+				const pkcs8Der = new Uint8Array(pkcs8Hdr.length + kp.privateKey.length);
+				pkcs8Der.set(pkcs8Hdr);
+				pkcs8Der.set(kp.privateKey, pkcs8Hdr.length);
+
+				const privCryptoKey = await crypto.subtle.importKey(
+					"pkcs8", pkcs8Der, { name: "Ed25519" }, false, ["sign"]
+				);
+				const sigBuf = await crypto.subtle.sign(
+					{ name: "Ed25519" }, privCryptoKey, canonBytes
+				);
+				const signature = new Uint8Array(sigBuf);
+
+				resolve({
+					format:       "eddsa",
+					hashAlg:      "sha512",
+					domain:       domain,
+					primaryType:  options.primaryType,
+					digest:       Q.Data.toHex(await Q.Data.digest("SHA-256", canonBytes)),
+					signature:    signature,
+					signatureHex: Q.Data.toHex(signature),
+					publicKey:    kp.publicKey
+				});
+
+				return;
+			}
+
+			/* =================================================
+			 * ML-DSA-65 (FIPS 204 post-quantum)
+			 * ================================================= */
+			if (format === "ML-DSA-65") {
+
+				const pq = await import(Q.url("{{Q}}/js/crypto/pq/ml-dsa.js"));
+
+				const payload = {
+					domain:      domain,
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical  = Q.Data.canonicalize(payload);
+				const canonBytes = new TextEncoder().encode(canonical);
+
+				// ML-DSA signs canonical bytes directly (FIPS 204 hashes internally)
+				const sigRaw = pq.ml_dsa65.sign(canonBytes, kp.privateKey);
+
+				resolve({
+					format:       "ml-dsa-65",
+					hashAlg:      "sha256",
+					domain:       domain,
+					primaryType:  options.primaryType,
+					digest:       Q.Data.toHex(await Q.Data.digest("SHA-256", canonBytes)),
+					signature:    sigRaw,
+					signatureHex: Q.Data.toHex(sigRaw),
+					publicKey:    kp.publicKey
+				});
+
+				return;
+			}
+
+			/* =================================================
+			 * SLH-DSA-SHA2-128s (post-quantum, stateless)
+			 * ================================================= */
+			if (format === "SPHINCS128S" || /^(?:slh-dsa-128s|(?:slh-dsa|sphincs\+)-sha2-128s)$/i.test(format)) {
+
+				const pq = await import(Q.url("{{Q}}/js/crypto/pq/slh-dsa.js"));
+
+				const payload = {
+					domain:      domain,
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical  = Q.Data.canonicalize(payload);
+				const canonBytes = new TextEncoder().encode(canonical);
+
+				const sigRaw = pq.slh_dsa_sha2_128s.sign(
+					new Uint8Array(canonBytes), new Uint8Array(kp.privateKey)
+				);
+
+				resolve({
+					format:       "sphincs128s",
+					hashAlg:      "sha256",
+					domain:       domain,
+					primaryType:  options.primaryType,
+					digest:       Q.Data.toHex(await Q.Data.digest("SHA-256", canonBytes)),
+					signature:    new Uint8Array(sigRaw),
+					signatureHex: Q.Data.toHex(new Uint8Array(sigRaw)),
+					publicKey:    kp.publicKey
+				});
+
+				return;
+			}
+
+			/* =================================================
+			 * XMSS-SHA2-20-256 (post-quantum, stateful)
+			 * ================================================= */
+			if (format === "XMSS20") {
+
+				const xmss = await import(Q.url("{{Q}}/js/crypto/xmss20.js"));
+
+				const payload = {
+					domain:      domain,
+					primaryType: options.primaryType,
+					types:       options.types,
+					message:     options.message
+				};
+				const canonical  = Q.Data.canonicalize(payload);
+				const canonBytes = new TextEncoder().encode(canonical);
+
+				if (!options.xmssState) {
+					throw new Error("XMSS20 signing requires options.xmssState");
+				}
+
+				const sigBuf = await xmss.sign(
+					canonBytes, kp.privateKey, options.xmssState
+				);
+				const signature = sigBuf instanceof Uint8Array ? sigBuf : new Uint8Array(sigBuf);
+
+				resolve({
+					format:       "xmss20",
+					hashAlg:      "sha256",
+					domain:       domain,
+					primaryType:  options.primaryType,
+					digest:       Q.Data.toHex(await Q.Data.digest("SHA-256", canonBytes)),
+					signature:    signature,
+					signatureHex: Q.Data.toHex(signature),
+					publicKey:    kp.publicKey
+				});
+
+				return;
+			}
+
+				throw new Error("Unsupported signing format: " + format);
+
 			} catch (e) {
 				reject(e);
 			}
 		});
 	};
-
-	// -------------------------------------------------
-	// Module-private helper
-	// -------------------------------------------------
-
-	// BigInt → 32-byte Uint8Array (big-endian)
-	function bigIntTo32Bytes(n) {
-		const hex = n.toString(16).padStart(64, "0");
-		const out = new Uint8Array(32);
-		for (let i = 0; i < 32; i++) {
-			out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-		}
-		return out;
-	}
 
 });

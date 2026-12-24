@@ -5073,6 +5073,9 @@ Q.Exception.prototype = Error.prototype;
  * @param {Object} [options] More information about the method
  * @param {boolean} [options.isGetter] set to true to indicate that the method will be wrapped with Q.getter()
  * @param {boolean} [options.customPath] set to a custom path to load the method from, instead of the default
+ * @param {boolean} [options.safe] set to true to load from a .safe file instead of a .js file.
+ *   The .safe file must return a function (the method body).
+ *   If a customPath ending in .safe is given, .safe loading is used automatically.
  */
 Q.Method = function (properties, options) {
 	Q.extend(this, properties);
@@ -5241,16 +5244,44 @@ Q.Method.define = function (o, prefix, closure, options) {
 	 * @private
 	 */
 	function _makeShim(method, k, callName) {
+		var original;
 		return function _Q_Method_shim() {
 			if (_Q_Method_shim.__loaded) {
 				return _Q_Method_shim.__loaded.apply(this, arguments);
 			}
-			var url = Q.url(
-				(method.__options && method.__options.customPath)
-					? method.__options.customPath
-					: (prefix + '/' + k + '.js')
-			);
+			original = original || o[k];
+
+			// {safe: true} auto-generates methodName.safe; customPath overrides both.
+			var isSafe = !!(method.__options && method.__options.safe);
+			var customPath = method.__options && method.__options.customPath;
+			var url = Q.url(customPath || (prefix + '/' + k + (isSafe ? '.safe' : '.js')));
+			// Also catches customPath ending in .safe
+			var loadSafe = url.split('?')[0].slice(-5) === '.safe';
 			var t = this, a = arguments;
+
+			if (loadSafe) {
+				return Q.SafeScript.load(url).then(function (factory) {
+					// Design A: .safe file runs as the method body each call.
+					// scope.args holds the method's arguments; the file accesses args[0] etc.
+					var loaded = function () {
+						var scope = {};
+						scope.args = Array.prototype.slice.call(arguments);
+						return factory(scope);
+					};
+					for (var property in original) {
+						if (!(property in loaded)) loaded[property] = original[property];
+					}
+					o[k] = loaded;
+					original.__loaded = loaded;
+					_Q_Method_shim.__loaded = loaded;
+					var srcPlain = url.split('?')[0];
+					_exports[url] = [loaded];
+					_exports[srcPlain] = [loaded];
+					Q.Method.onLoad.handle(o, k, loaded, closure);
+					return loaded.apply(t, a);
+				});
+			}
+
 			return _resolveArgs().then(function (args) {
 				var augmented = function () { return args; };
 				return Q.Method.load(o, k, url, augmented);
@@ -5683,8 +5714,11 @@ Q.Tool.define = function (name, /* require, */ ctor, defaultOptions, stateKeys, 
 
 		var c = _qtc[n] || {};
 		if (typeof c === 'string') {
-			if (c.split('.').pop() === 'js') {
+			var ext = c.split('.').pop();
+			if (ext === 'js') {
 				c = { js: c };
+			} else if (ext === 'safe') {
+				c = { safe: c };
 			} else {
 				c = { html: c };
 			}
@@ -6750,6 +6784,90 @@ function _loadToolScript(toolElement, callback, shared, parentId, options, white
 				});
 				_processTemplateElements(div);
 			}
+			// SafeScript .safe file: compile once, wire lifecycle methods.
+			// The .safe file returns { construct, refresh, beforeRemove }
+			// (rawReturn: true preserves functions in the return value).
+			if (params.safe && !params.safe[0] && params.safe[1]
+			&& typeof _qtc[toolName] !== 'function') {
+				var safeFactory = params.safe[1];
+				var _safeLifecycle = null;
+				var _safeLifecycleReady = new Q.Promise(function (resolve, reject) {
+					var initScope = Q.Tool.SafeScript.buildScope(null);
+					safeFactory(initScope, { rawReturn: true }).then(function (result) {
+						if (result && typeof result === 'object') {
+							_safeLifecycle = result;
+						}
+						resolve(_safeLifecycle);
+					}).catch(function (err) {
+						console.warn('SafeScript tool init error (' + toolName + '):', err);
+						resolve(null);
+					});
+				});
+				_qtc[toolName] = function _Q_Tool_SafeScript_constructor(options) {
+					var tool = this;
+					_safeLifecycleReady.then(function (lifecycle) {
+						if (!lifecycle) return;
+						var scope = Q.Tool.SafeScript.buildScope(tool);
+						if (typeof lifecycle.construct === 'function') {
+							try {
+								var constructResult = lifecycle.construct.call(null, scope, options || {});
+								if (constructResult && typeof constructResult.then === 'function') {
+									constructResult.then(function (r) {
+										if (r && typeof r === 'object') {
+											Q.each(r, function (key, val) {
+												if (typeof val !== 'function') {
+													tool.state[key] = val;
+												}
+											});
+										}
+										Q.handle(tool.state.onSafeScriptReady, tool);
+									}).catch(function (err) {
+										console.warn('SafeScript construct error (' + toolName + '):', err);
+									});
+								} else {
+									Q.handle(tool.state.onSafeScriptReady, tool);
+								}
+							} catch (err) {
+								console.warn('SafeScript construct error (' + toolName + '):', err);
+							}
+						} else {
+							Q.handle(tool.state.onSafeScriptReady, tool);
+						}
+						if (typeof lifecycle.refresh === 'function') {
+							tool.refresh = function () {
+								var refreshScope = Q.Tool.SafeScript.buildScope(tool);
+								try {
+									return lifecycle.refresh.call(null, refreshScope);
+								} catch (err) {
+									console.warn('SafeScript refresh error (' + toolName + '):', err);
+								}
+							};
+						}
+						if (typeof lifecycle.beforeRemove === 'function') {
+							tool.Q.beforeRemove.set(function () {
+								var removeScope = Q.Tool.SafeScript.buildScope(tool);
+								try {
+									lifecycle.beforeRemove.call(null, removeScope);
+								} catch (err) {
+									console.warn('SafeScript beforeRemove error (' + toolName + '):', err);
+								}
+							}, 'Q.Tool.SafeScript');
+						}
+						if (typeof lifecycle.stateChanged === 'function') {
+							tool.Q.onStateChanged('').set(function (name) {
+								var stateScope = Q.Tool.SafeScript.buildScope(tool);
+								try {
+									lifecycle.stateChanged.call(null, stateScope, name);
+								} catch (err) {
+									console.warn('SafeScript stateChanged error (' + toolName + '):', err);
+								}
+							}, 'Q.Tool.SafeScript');
+						}
+					});
+				};
+				_qtc[toolName].toolName = Q.normalize.memoized(toolName);
+				_qtc[toolName].options = {};
+			}
 			toolConstructor = _qtc[toolName];
 			if (typeof toolConstructor !== 'function') {
 				_handleMissingConstructor(true);
@@ -6784,8 +6902,11 @@ function _loadToolScript(toolElement, callback, shared, parentId, options, white
 			return;
 		}
 		if (typeof toolConstructor === 'string') {
-			if (toolConstructor.split('.').pop() === 'js') {
+			var ext = toolConstructor.split('.').pop();
+			if (ext === 'js') {
 				toolConstructor = { js: toolConstructor };
+			} else if (ext === 'safe') {
+				toolConstructor = { safe: toolConstructor };
 			} else {
 				toolConstructor = { html: toolConstructor };
 			}
@@ -6793,7 +6914,7 @@ function _loadToolScript(toolElement, callback, shared, parentId, options, white
 		if (!Q.isPlainObject(toolConstructor)) {
 			throw new Q.Error("Q.Tool.loadScript: toolConstructor cannot be " + Q.typeOf(toolConstructor));
 		}
-		var toolConstructorSrc = toolConstructor.js || toolConstructor.html;
+		var toolConstructorSrc = toolConstructor.js || toolConstructor.html || toolConstructor.safe;
 		if (!toolConstructorSrc) {
 			throw new Q.Error("Q.Tool.loadScript: missing tool constructor file");
 		}
@@ -6805,6 +6926,16 @@ function _loadToolScript(toolElement, callback, shared, parentId, options, white
 		if (toolConstructor.html) {
 			waitFor.push('html');
 			Q.request.once(toolConstructor.html, pipe.fill('html'), { extend: false, parse: false });
+		}
+		if (toolConstructor.safe) {
+			waitFor.push('safe');
+			Q.SafeScript.load(toolConstructor.safe).then(
+				function (factory) { pipe.fill('safe')(null, factory); },
+				function (err) {
+					console.warn('Q.Tool.loadScript: SafeScript compile error for ' + toolName, err);
+					pipe.fill('safe')(err);
+				}
+			);
 		}
 		// start loading css and text at the same time as the js and html
 		if (toolConstructor.css) {
@@ -6879,6 +7010,83 @@ Q.Tool.onLoadedConstructor = Q.Event.factory({}, ["", function (name) {
 	return [Q.normalize.memoized(name)];
 }]);
 Q.Tool.onMissingConstructor = new Q.Event();
+
+/**
+ * Helpers for SafeScript-based tool constructors.
+ * @class Q.Tool.SafeScript
+ */
+Q.Tool.SafeScript = {
+	/**
+	 * Builds a scope object for a SafeScript tool constructor.
+	 * The scope provides the tool's element, state, and common Q helpers
+	 * as flat functions that SafeScript code can call directly.
+	 *
+	 * When tool is null (during lifecycle extraction), only safe globals
+	 * are provided — no DOM or tool-specific scope.
+	 *
+	 * @method buildScope
+	 * @static
+	 * @param {Q.Tool|null} tool The tool instance, or null for lifecycle extraction
+	 * @return {Object} Scope object for SafeScript.run()
+	 */
+	buildScope: function (tool) {
+		var scope = {
+			Math: Math,
+			JSON: JSON,
+			parseInt: parseInt,
+			parseFloat: parseFloat,
+			isNaN: isNaN,
+			isFinite: isFinite,
+			encodeURIComponent: encodeURIComponent,
+			decodeURIComponent: decodeURIComponent,
+			log: function () { console.log.apply(console, arguments); },
+			warn: function () { console.warn.apply(console, arguments); },
+			url: function (u) { return Q.url(u); }
+		};
+		if (!tool) {
+			return scope;
+		}
+		var element = tool.element;
+		scope.createElement = function (tag) { return document.createElement(tag); };
+		scope.createText = function (text) { return document.createTextNode(text); };
+		scope.getElementById = function (id) { return document.getElementById(id); };
+		scope.querySelector = function (sel) { return element.querySelector(sel); };
+		scope.querySelectorAll = function (sel) {
+			return Array.prototype.slice.call(element.querySelectorAll(sel));
+		};
+		scope.appendChild = function (parent, child) { parent.appendChild(child); return parent; };
+		scope.appendTo = function (child, parent) { (parent || element).appendChild(child); return child; };
+		scope.removeChild = function (parent, child) { parent.removeChild(child); return child; };
+		scope.setAttribute = function (el, name, val) { el.setAttribute(name, val); };
+		scope.getAttribute = function (el, name) { return el.getAttribute(name); };
+		scope.addClass = function (el, cls) { el.classList.add(cls); };
+		scope.removeClass = function (el, cls) { el.classList.remove(cls); };
+		scope.toggleClass = function (el, cls) { el.classList.toggle(cls); };
+		scope.hasClass = function (el, cls) { return el.classList.contains(cls); };
+		scope.setStyle = function (el, prop, val) { el.style[prop] = val; };
+		scope.getStyle = function (el, prop) { return getComputedStyle(el)[prop]; };
+		scope.setText = function (el, text) { el.textContent = text; };
+		scope.getText = function (el) { return el.textContent; };
+		scope.setHTML = function (el, html) { el.innerHTML = html; };
+		scope.getHTML = function (el) { return el.innerHTML; };
+		scope.element = element;
+		scope.state = tool.state || {};
+		scope.options = tool.state || {};
+		scope.on = function (el, event, handler) { el.addEventListener(event, handler); };
+		scope.off = function (el, event, handler) { el.removeEventListener(event, handler); };
+		scope.request = function (url, callback, options) {
+			return Q.request(url, callback, options);
+		};
+		scope.setUpElement = function (el, tag, attrs) {
+			return Q.Tool.setUpElement(el, tag, attrs);
+		};
+		scope.child = function (name, index) { return tool.child(name, index); };
+		scope.children = function (name, levels) { return tool.children(name, levels); };
+		scope.sibling = function () { return tool.sibling(); };
+		scope.stateChanged = function (fields) { return tool.stateChanged(fields); };
+		return scope;
+	}
+};
 
 /**
  * Methods for working with links
@@ -7252,33 +7460,78 @@ Q.Links = {
 	},
 
 	/**
-	 * Generates an Ethereum payment URI (EIP-681).
+	 * Generates an Ethereum payment URI per EIP-681.
+	 * Supports native coin transfers (ETH, MATIC, etc.) and
+	 * ERC-20 token transfers via the `transfer` function selector.
+	 *
+	 * Native: ethereum:0xRecipient@chainId?value=amountInWei
+	 * ERC-20: ethereum:0xToken@chainId/transfer?address=0xRecipient&uint256=amountInBaseUnits
 	 *
 	 * @static
 	 * @method ethereumPay
-	 * @param {String} address
-	 *   Ethereum address or contract.
+	 * @param {String} to
+	 *   Recipient address (for native) or token contract address (for ERC-20).
 	 * @param {Object} [options]
 	 * @param {String|Number} [options.value]
-	 *   Amount of ETH or token value.
-	 * @param {String|Number} [options.gas]
-	 *   Gas price.
-	 * @param {String|Number} [options.gasLimit]
-	 *   Gas limit.
+	 *   Amount in wei for native coin transfers.
+	 * @param {String} [options.token]
+	 *   ERC-20 token contract address. When set, `to` becomes the
+	 *   recipient and this address is placed in the URI target position.
+	 *   In that case, `options.amount` is the token amount in base units.
+	 * @param {String|Number} [options.amount]
+	 *   Token amount. In base units by default (e.g. 1000000 for 1 USDC),
+	 *   or in human-readable units if `options.decimals` is also provided.
+	 * @param {Number} [options.decimals]
+	 *   Token decimal places (e.g. 6 for USDC, 18 for DAI). When set,
+	 *   `amount` is treated as a human-readable value and converted
+	 *   to base units. No network call needed — the caller provides this.
 	 * @param {String|Number} [options.chainId]
-	 *   Chain ID.
+	 *   EIP-155 chain ID (1 = Ethereum, 137 = Polygon, etc.).
+	 * @param {String|Number} [options.gas]
+	 *   Gas limit hint for the wallet.
+	 * @param {String|Number} [options.gasPrice]
+	 *   Gas price hint in wei.
 	 * @return {String}
 	 *   An `ethereum:` payment URI.
 	 */
-	ethereumPay: function (address, options) {
+	ethereumPay: function (to, options) {
 		options = options || {};
-		var url = 'ethereum:' + address;
-		var params = [];
+		var url, params = [];
 
-		if (options.value != null) params.push('value=' + options.value);
+		if (options.token) {
+			// ERC-20 transfer: ethereum:tokenAddr@chain/transfer?address=to&uint256=amt
+			url = 'ethereum:' + options.token;
+			if (options.chainId != null) {
+				url += '@' + options.chainId;
+			}
+			url += '/transfer';
+			params.push('address=' + to);
+			if (options.amount != null) {
+				var amt = options.amount;
+				if (options.decimals != null) {
+					// Convert human-readable amount to base units.
+					// Use string math to avoid floating-point issues.
+					var parts = String(amt).split('.');
+					var whole = parts[0] || '0';
+					var frac = (parts[1] || '').slice(0, options.decimals);
+					while (frac.length < options.decimals) frac += '0';
+					amt = (whole + frac).replace(/^0+/, '') || '0';
+				}
+				params.push('uint256=' + amt);
+			}
+		} else {
+			// Native coin transfer: ethereum:to@chain?value=wei
+			url = 'ethereum:' + to;
+			if (options.chainId != null) {
+				url += '@' + options.chainId;
+			}
+			if (options.value != null) {
+				params.push('value=' + options.value);
+			}
+		}
+
 		if (options.gas != null) params.push('gas=' + options.gas);
-		if (options.gasLimit != null) params.push('gasLimit=' + options.gasLimit);
-		if (options.chainId != null) params.push('chainId=' + options.chainId);
+		if (options.gasPrice != null) params.push('gasPrice=' + options.gasPrice);
 
 		if (params.length) {
 			url += '?' + params.join('&');
@@ -7286,6 +7539,7 @@ Q.Links = {
 
 		return url;
 	}
+
 };
 
 Q.Links.whatsapp = Q.Links.whatsApp;
@@ -8198,12 +8452,29 @@ Q.IndexedDB.open = Q.getter(function (dbName, storeName, params, callback) {
 
 		req.onupgradeneeded = function () {
 			var db = req.result;
-			if (db.version > 1 && !db.objectStoreNames.contains(storeName) && !triedCreatingStore) {
-				triedCreatingStore = true;
-				var store = db.createObjectStore(storeName, { keyPath: params.keyPath });
-				for (var i = 0; i < indexes.length; ++i) {
-					var [name, keyPath, opts] = indexes[i];
-					store.createIndex(name, keyPath, opts);
+			if (db.version > 1 && !triedCreatingStore) {
+				var exists = db.objectStoreNames.contains(storeName);
+				var mismatched = false;
+				if (exists) {
+					// A store's keyPath/autoIncrement can't be altered in place —
+					// only detected and, if wrong, dropped and recreated here.
+					try {
+						var existingStore = req.transaction.objectStore(storeName);
+						mismatched = (!!existingStore.autoIncrement !== !!params.autoIncrement)
+							|| (existingStore.keyPath !== params.keyPath);
+					} catch (e) { mismatched = true; }
+				}
+				if (!exists || mismatched) {
+					triedCreatingStore = true;
+					if (mismatched) { db.deleteObjectStore(storeName); }
+					var store = db.createObjectStore(storeName, {
+						keyPath: params.keyPath,
+						autoIncrement: !!params.autoIncrement
+					});
+					for (var i = 0; i < indexes.length; ++i) {
+						var [name, keyPath, opts] = indexes[i];
+						store.createIndex(name, keyPath, opts);
+					}
 				}
 			}
 		};
@@ -8225,6 +8496,19 @@ Q.IndexedDB.open = Q.getter(function (dbName, storeName, params, callback) {
 			var storeNeedsRecreate = false;
 			try {
 				if (!db.objectStoreNames.contains(storeName)) {
+					storeNeedsRecreate = true;
+				} else if ((function () {
+					// Detect a store that exists but was created with the wrong
+					// keyPath/autoIncrement (e.g. from before a params change
+					// shipped) — db.objectStoreNames.contains() alone can't
+					// tell a correctly- from an incorrectly-configured store
+					// apart, so every prior open kept "successfully" reusing
+					// a broken store forever, with no way to recover short of
+					// the user manually deleting the database.
+					var tx0 = db.transaction(storeName, 'readonly');
+					var s0  = tx0.objectStore(storeName);
+					return (!!s0.autoIncrement !== !!params.autoIncrement) || (s0.keyPath !== params.keyPath);
+				})()) {
 					storeNeedsRecreate = true;
 				} else if (Q.getObject('Q.Cordova.IndexedDB.forceRecreate')) {
 					var tx = db.transaction(storeName, 'readonly');
@@ -11444,14 +11728,11 @@ Q.ServiceWorker = {
 		}
 		var src = Q.info.serviceWorkerUrl;
 		if (!src) {
-			return callback(true);
+			Q.handle(callback, null, [false]);
+			Q.ServiceWorker.onActive.handle(false);
+			return;
 		}
 		Q.ServiceWorker.started = true;
-		function _failed(error) {
-			console.warn("Q.ServiceWorker.start error", error);
-			Q.handle(callback, Q.ServiceWorker, [false]);
-			Q.handle(Q.ServiceWorker.onActive, Q.ServiceWorker, [false]);
-		}
 		navigator.serviceWorker.getRegistration(src)
 		.then(function (registration) {
 			if (registration && registration.active
@@ -11481,11 +11762,12 @@ Q.ServiceWorker = {
 				if (worker) {
 					Q.handle(callback, Q.ServiceWorker, [worker, registration]);
 					Q.handle(Q.ServiceWorker.onActive, Q.ServiceWorker, [worker, registration]);
-				} else {
-					_failed(new Error("registration returned no worker"));
 				}
-			}).catch(_failed);
-		}).catch(_failed);
+			}).catch(function (error) {
+				callback(error);
+				console.warn("Q.ServiceWorker.start error", error);
+			});
+		});
 
 		var SS_KEY = 'Q.cookieJar';
 
@@ -11554,13 +11836,6 @@ function _startCachingWithServiceWorker() {
 		return false;
 	}
 	Q.ServiceWorker.start(function (worker, registration) {
-		if (!worker || typeof worker.postMessage !== 'function') {
-			// start() reports failure by passing false -- there is no worker
-			// to prime the cache on. Treating the failure value as a worker
-			// was the source of the uncaught "worker.postMessage is not a
-			// function" rejection.
-			return;
-		}
 		var items = [];
 		var scripts = document.querySelectorAll("script[data-src]");
 		var styles = document.querySelectorAll("style[data-href]");
@@ -11583,7 +11858,9 @@ function _startCachingWithServiceWorker() {
 				});
 			});
 		});
-		if (items.length) {
+		// belt and braces: start() can legitimately call back without a
+		// worker, and this is the only place that would dereference it
+		if (items.length && worker && worker.postMessage) {
 			worker.postMessage({
 				type: 'Q.Cache.put',
 				items: items
@@ -12175,7 +12452,7 @@ Q.loadUrl = function _Q_loadUrl(url, options) {
 			// but some of the new scripts will be added.
 
 			if (Q.Notices.toRemove) {
-				Q.handle(Q.Notice.sremove(Q.Notice.toRemove));
+				Q.handle(Q.Notices.remove(Q.Notice.toRemove));
 				delete Q.Notices.toRemove;
 			}
 
@@ -12828,13 +13105,12 @@ Q.nodeUrl.routers = []; // functions returning a custom url
  * @class Q.Template
  * @constructor
  */
-Q.Template = function () {
-
-};
+Q.Template = Q.Method.define({
+	bind: new Q.Method()
+}, "{{Q}}/js/methods/Q/Template", function () { return [Q]; });
 
 Q.Template.collection = {};
 Q.Template.info = {};
-
 
 /**
  * Sets the text and/or info of a template in this document's collection, and compiles it.
@@ -13179,7 +13455,6 @@ Q.leaves = function _Q_leaves(structure, callback) {
 
 Q.sanitize = new Q.Method();
 Q.globalMemoryWalk = new Q.Method();
-Q.registerWebComponent = new Q.Method();
 Q.Method.define(Q, "{{Q}}/js/methods/Q", function () { return [Q]; });
 
 Q.Tool.define.component = new Q.Method();
@@ -13190,11 +13465,38 @@ Q.Tool.define.components = false;
 
 
 /**
+ * SafeScript compiler and runner — wraps the SafeScript library
+ * for use within the Qbix framework.
+ * @class Q.SafeScript
+ */
+Q.SafeScript = Q.Method.define({
+	compile: new Q.Method(),
+	run: new Q.Method(),
+	load: new Q.Method(),
+	ensureLoaded: new Q.Method()
+}, "{{Q}}/js/methods/Q/SafeScript", function () { return [Q]; });
+
+/**
+ * Transparent cross-context proxying — creates proxy scope objects
+ * that forward calls via postMessage, enabling SafeScript code to run
+ * in a WebWorker or iframe while scope functions execute on the main thread.
+ * Supports MessagePort, Worker, and Window (iframe) targets.
+ * For iframes, pass options.targetOrigin to use window.postMessage(data, origin)
+ * and filter incoming messages by event.source and event.origin.
+ * @class Q.Proxy
+ */
+Q.Proxy = Q.Method.define({
+	create: new Q.Method(),
+	handle: new Q.Method()
+}, "{{Q}}/js/methods/Q/Proxy", function () { return [Q]; });
+
+/**
  * Sandboxed code execution utilities
  * @class Q.Sandbox
  */
 Q.Sandbox = Q.Method.define({
-	run: new Q.Method()
+	run: new Q.Method(),
+	runSafe: new Q.Method()
 }, "{{Q}}/js/methods/Q/Sandbox", function () { return [Q]; });
 
 /**
@@ -13849,6 +14151,25 @@ var _connectSocketNS = root.a = Q.getter(function(ns, url, callback, options) {
 });
 
 /**
+ * Checks whether the Socket.IO namespace is currently connected to a node.
+ * @static
+ * @method isConnected
+ * @param {String} [ns="/Q"] The socket.io namespace
+ * @param {String} [url] The node URL, defaulting to Q.nodeUrl()
+ * @return {Boolean}
+ */
+Q.Socket.isConnected = function _Q_Socket_isConnected(ns, url) {
+	if (url == undefined) {
+		url = Q.nodeUrl();
+	}
+	if (!url) {
+		return false;
+	}
+	var qs = Q.Socket.get(ns || '/Q', Q.url(url));
+	return !!(qs && qs.socket && qs.socket.connected);
+};
+
+/**
  * Connects a socket, and stores it in the list of connected sockets
  * @static
  * @method connect
@@ -14392,6 +14713,7 @@ Q.jQueryPluginPlugin = function _Q_jQueryPluginPlugin() {
 	 */
 	$.fn.plugin.load = function _jQuery_fn_load(pluginNames, callback, options) {
 		var srcs = [];
+		var csss = [];
 		if (typeof pluginNames === 'string') {
 			pluginNames = [pluginNames];
 		}
@@ -14402,16 +14724,34 @@ Q.jQueryPluginPlugin = function _Q_jQueryPluginPlugin() {
 			results[pn] = pluginName;
 			if ($.fn[pn]) return;
 			var src = ($.fn.plugin[pn] || 'Q/plugins/' + parts[0] + '/js/fn/'+parts[1]+'.js');
-			if (typeof src === 'string') {
+			if (Q.isPlainObject(src)) {
+				if (src.js) {
+					srcs.push(src.js);
+				}
+				if (src.css) {
+					csss = csss.concat(src.css);
+				}
+			} else if (typeof src === 'string') {
 				srcs.push(src);
 			}
 		});
-		Q.addScript(srcs, function _jQuery_plugin_script_loaded() {
+		var pipe = Q.pipe();
+		var waitFor = ['js'];
+		Q.addScript(srcs, pipe.fill('js'), options);
+		if (csss.length) {
+			waitFor.push('css');
+			var slotName = '';
+			if (pluginNames[0] && typeof pluginNames[0] === 'string') {
+				slotName = pluginNames[0].split('/')[0] || '';
+			}
+			Q.addStylesheet(csss, null, pipe.fill('css'), {slotName: slotName});
+		}
+		pipe.add(waitFor, 1, function _jQuery_plugin_script_loaded() {
 			for (var pn in results) {
 				results[pn] = $.fn[pn] || $.fn[ results[pn] ];
 			}
 			Q.handle(callback, root, [results]);
-		}, options);
+		}).run();
 		return false;
 	};
 	/**
@@ -17162,6 +17502,12 @@ Q.Speech.Recognition.onResult      = new Q.Event();
 Q.Speech.Recognition.onError       = new Q.Event();
 Q.Speech.Recognition.onSpeechStart = new Q.Event();
 Q.Speech.Recognition.onSpeechEnd   = new Q.Event();
+// Fired when the engine confirmed it was listening (onstart fired) but then
+// went completely silent for too long -- no onresult/onspeechend/onerror/
+// onend at all. See start.js's _armStallWatchdog for the detection logic;
+// a forced restart is attempted automatically, but callers can use this to
+// tell the user recognition stopped responding in the meantime.
+Q.Speech.Recognition.onStall       = new Q.Event();
 
 // Shared state
 Q.Speech.Recognition._supported   = null;   // null = not yet checked
@@ -17734,8 +18080,12 @@ Q.Text.addFor(
 	['Q.Tool.define', 'Q.Template.set'],
 	'Q/', ["Q/content"]
 );
+
 Q.Tool.define({
-	"Q/inplace": "{{Q}}/js/tools/inplace.js",
+	"Q/inplace": {
+		js: "{{Q}}/js/tools/inplace.js",
+		css: "{{Q}}/css/tools/inplace.css"
+	},
 	"Q/tabs": {
 		js: "{{Q}}/js/tools/tabs.js",
 		css: "{{Q}}/css/tools/tabs.css"
@@ -17816,7 +18166,10 @@ Q.Tool.define({
 Q.Tool.jQuery({
 	"Q/placeholders": "{{Q}}/js/fn/placeholders.js",
 	"Q/textfill": "{{Q}}/js/fn/textfill.js",
-	"Q/autogrow": "{{Q}}/js/fn/autogrow.js",
+	"Q/autogrow": {
+		js: "{{Q}}/js/fn/autogrow.js",
+		css: "{{Q}}/css/fn/autogrow.css"
+	},
 	"Q/dialog": "{{Q}}/js/fn/dialog.js",
 	"Q/flip": {
 		js: "{{Q}}/js/fn/flip.js",
@@ -18763,7 +19116,7 @@ Q.beforeInit.addOnce(function () {
 		Q.cookie('Q_dpr', window.devicePixelRatio);
 	}
 	var e;
-	var slotNames = ['dashboard', 'notices'];
+	var slotNames = ['dashboard'];
 	for (var i=0; i<slotNames.length; ++i) {
 		var sn = slotNames[i];
 		if (Q.ignoreBackwardCompatibility === true
