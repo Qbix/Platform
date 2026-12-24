@@ -453,9 +453,8 @@ class Q_Response
 		if ($slotName === true) {
 			$slotName = null; // for backward compatibility
 		}
-		static $consistent = null;
-		if (!isset($slotName) and $consistent) {
-			return $consistent;
+		if (!isset($slotName) and self::$consistentStyles) {
+			return self::$consistentStyles;
 		}
 		$styles = self::stylesArray($slotName);
 		if (!is_array($styles)) {
@@ -497,7 +496,7 @@ class Q_Response
 		}
 		$result = implode($between, $tags);
 		if (!isset($slotName)) {
-			$consistent = $result;
+			self::$consistentStyles = $result;
 		}
 		return $result;
 	}
@@ -1027,9 +1026,8 @@ class Q_Response
 		if ($slotName === true) {
 			$slotName = null; // for backward compatibility
 		}
-		static $consistent = null;
-		if (!isset($slotName) and $consistent) {
-			return $consistent;
+		if (!isset($slotName) and self::$consistentScriptLines) {
+			return self::$consistentScriptLines;
 		}
 
 		$lines = self::scriptLinesArray($slotName, $withoutScriptData);
@@ -1053,7 +1051,7 @@ class Q_Response
 		}
 		$result = implode($between, $tags);
 		if (!isset($slotName)) {
-			$consistent = $result;
+			self::$consistentScriptLines = $result;
 		}
 		return $result;
 	}
@@ -1560,9 +1558,8 @@ class Q_Response
 		if ($slotName === true) {
 			$slotName = null; // for backward compatibility
 		}
-		static $consistent = null;
-		if (!isset($slotName) and $consistent) {
-			return $consistent;
+		if (!isset($slotName) and self::$consistentScripts) {
+			return self::$consistentScripts;
 		}
 
 		$scripts = self::scriptsArray($slotName);
@@ -1606,7 +1603,7 @@ class Q_Response
 		}
 		$result = implode($between, $tags);
 		if (!isset($slotName)) {
-			$consistent = $result;
+			self::$consistentScripts = $result;
 		}
 		return $result;
 	}
@@ -1837,9 +1834,8 @@ class Q_Response
 		if ($slotName === true) {
 			$slotName = null; // for backward compatibility
 		}
-		static $consistent = null;
-		if (!isset($slotName) and $consistent) {
-			return $consistent;
+		if (!isset($slotName) and self::$consistentStylesheets) {
+			return self::$consistentStylesheets;
 		}
 		$stylesheets = self::stylesheetsArray($slotName);
 		if (empty($stylesheets)) {
@@ -1851,9 +1847,9 @@ class Q_Response
 		and !Q_Session::requestedId()) {
 			$result = self::stylesheetsInline($slotName, true);
 			if (!isset($slotName)) {
-				$consistent = $result;
+				self::$consistentStylesheets = $result;
 			}
-			return $consistent;
+			return self::$consistentStylesheets;
 		}
 		$baseUrl = Q_Request::baseUrl();
 		$tags = array();
@@ -1878,7 +1874,7 @@ class Q_Response
 		}
 		$result = implode($between, $tags);
 		if (!isset($slotName)) {
-			$consistent = $result;
+			self::$consistentStylesheets = $result;
 		}
 		return $result;
 	}
@@ -2271,7 +2267,7 @@ class Q_Response
 			if (!empty($permanently)) {
 				Q_Response::code(301, 'Moved Permanently');
 			} else
-			header("Location: $url");
+			Q_Response::header("Location: $url", true, 302);
 		}
 		self::$redirected = $uri;
 		self::$redirectedToUrl = $url;
@@ -3165,6 +3161,19 @@ class Q_Response
 	 * @property 
 	 */
 	protected static $contentSecurityPolicy = array();
+	/**
+	 * Per-request caches of the rendered styles, script lines, scripts and stylesheets.
+	 * These are class statics rather than function statics so that a persistent
+	 * worker resets them between requests along with the rest of the response state.
+	 * @property $consistentStyles
+	 * @static
+	 * @type {string|null}
+	 * @protected
+	 */
+	protected static $consistentStyles = null;
+	protected static $consistentScriptLines = null;
+	protected static $consistentScripts = null;
+	protected static $consistentStylesheets = null;
 	/**
 	 * @property $toolOptions
 	 * @static

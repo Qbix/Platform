@@ -82,3 +82,6 @@
 [submodule "platform/plugins/Forum"]
 	path = platform/plugins/Forum
 	url = https://github.com/Qbix/Forum
+[submodule "platform/plugins/Games"]
+	path = platform/plugins/Games
+	url = https://github.com/Qbix/Games
