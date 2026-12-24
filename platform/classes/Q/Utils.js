@@ -123,7 +123,11 @@ function http_build_query (formdata, numeric_prefix, arg_separator) {
 		if (val !== null && typeof(val) === "object") {
 			for (k in val) {
 				if (val[k] !== null) {
-					tmp.push(_http_build_query_helper(key + "[" + k + "]", val[k], arg_separator));
+					// An empty list or object contributes nothing, as in PHP.
+					// Pushing its empty string left a doubled separator in
+					// the text that gets signed, which PHP never reproduces.
+					var part = _http_build_query_helper(key + "[" + k + "]", val[k], arg_separator);
+					if (part !== '') tmp.push(part);
 				}
 			}
 			return tmp.join(arg_separator);
@@ -142,7 +146,8 @@ function http_build_query (formdata, numeric_prefix, arg_separator) {
 		if (numeric_prefix && !isNaN(key)) {
 			key = String(numeric_prefix) + key;
 		}
-		tmp.push(_http_build_query_helper(key, value, arg_separator));
+		var built = _http_build_query_helper(key, value, arg_separator);
+		if (built !== '') tmp.push(built);
 	}
 
 	return tmp.join(arg_separator);
