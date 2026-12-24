@@ -1540,9 +1540,10 @@ abstract class Db_Query extends Db_Expression
 			}
 
 			// Name-based aliasing
+			$quotedKey = static::quotedTable($key);
 			foreach ($tables as $i => $table) {
 				$base = preg_replace('/\s+\S+$/', '', $table);
-				if ($base === $key) {
+				if ($base === $key || $base === $quotedKey) {
 					$tables[$i] = "$base $alias";
 				}
 			}
