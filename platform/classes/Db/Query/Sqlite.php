@@ -99,15 +99,17 @@ class Db_Query_Sqlite extends Db_Query implements Db_Query_Interface
         $updates_list = [];
 
         foreach ($updates as $field => $value) {
+            // SQLite rejects qualified column names on the left of SET
+            $target = self::column(preg_replace('/^.*\./', '', $field));
             if ($value === self::DONT_CHANGE()) {
-                $updates_list[] = self::column($field) . " = " . self::column($field);
+                $updates_list[] = $target . " = " . self::column($field);
             } elseif ($value instanceof Db_Expression) {
                 if (is_array($value->parameters)) {
                     $this->parameters = array_merge($this->parameters, $value->parameters);
                 }
-                $updates_list[] = self::column($field) . " = $value";
+                $updates_list[] = $target . " = $value";
             } else {
-                $updates_list[] = self::column($field) . " = :_dupUpd_$i";
+                $updates_list[] = $target . " = :_dupUpd_$i";
                 $this->parameters["_dupUpd_$i"] = $value;
                 ++$i;
             }
