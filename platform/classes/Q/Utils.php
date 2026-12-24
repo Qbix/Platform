@@ -369,7 +369,7 @@ class Q_Utils
 	 * @return {array} The data, with the signature added
 	 * @throws {Q_Exception_MissingConfig} if no $secret is passed and
 	 *  "Q"/"internal"/"secret" is not configured. This is an outbound
-	 *  credential, and signing it with a guessable machine-derived key is
+	 *  credential, and signing it with a key only this installation knows is
 	 *  worse than not signing at all.
 	 */
 	static function sign($data, $fieldKeys = null, $secret = null) {
@@ -422,42 +422,98 @@ class Q_Utils
 	}
 
 	/**
-	 * Generate a local secret that is stable but hard to guess from outside
+	 * Generate a local secret from random entropy that is created once per
+	 * installation and stored in APP_LOCAL_DIR/Q/entropy. The result is memoized
+	 * for the life of the process. Q_Utils.generateLocalSecret() in Node.js reads
+	 * the same file and derives the same value, so PHP and Node.js sign and verify
+	 * each other's internal requests when Q/internal/secret is not configured.
 	 * @method generateLocalSecret
 	 * @static
+	 * @protected
+	 * @return {string} 64 hex characters
+	 * @throws {Q_Exception_FilePermissions} If the entropy can't be read or stored
 	 */
 	protected static function generateLocalSecret()
 	{
-		// Every input is fixed for the life of the process, and since
-		// Q_Session validates ids through signature() several times per
-		// request, this would otherwise re-read /etc/machine-id (or spawn
-		// `reg query` on Windows) each time.
 		static $secret = null;
 		if (isset($secret)) {
 			return $secret;
 		}
-		$parts = array(
-			gethostname(),
-			PHP_OS,
-			APP_DIR
-		);
+		$entropy = self::localEntropy();
+		return $secret = hash_hmac('sha256', 'Q/Utils/generateLocalSecret', $entropy);
+	}
 
-		if (self::isWindows()) {
-			$guid = trim((string) @shell_exec(
-				'reg query "HKLM\SOFTWARE\Microsoft\Cryptography" /v MachineGuid 2>NUL'
-			));
-
-			if (preg_match('/MachineGuid\s+REG_SZ\s+([^\r\n]+)/i', $guid, $matches)) {
-				$parts[] = trim($matches[1]);
-			}
-		} else {
-			$machineIdFile = '/etc/machine-id';
-			if (is_readable($machineIdFile)) {
-				$parts[] = trim(file_get_contents($machineIdFile));
-			}
+	/**
+	 * Reads the stored entropy from APP_LOCAL_DIR/Q/entropy, creating it if missing.
+	 * The file is written to a temporary name and then hard-linked into place,
+	 * so concurrent PHP and Node.js processes never see a partial file and
+	 * all end up reading the value that won the race.
+	 * @method localEntropy
+	 * @static
+	 * @protected
+	 * @return {string} 64 hex characters
+	 */
+	protected static function localEntropy()
+	{
+		$dir = APP_LOCAL_DIR . DS . 'Q';
+		$filename = $dir . DS . 'entropy';
+		$entropy = self::readEntropy($filename);
+		if (isset($entropy)) {
+			return $entropy;
 		}
+		if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+			throw new Q_Exception_FilePermissions(array(
+				'action' => 'create',
+				'filename' => $dir,
+				'recommendation' => ' Please set the app local directory to be writable.'
+			));
+		}
+		$tmp = $filename . '.' . bin2hex(random_bytes(8)) . '.tmp';
+		$umask = umask(0077);
+		$written = @file_put_contents($tmp, bin2hex(random_bytes(32)) . "\n");
+		umask($umask);
+		if ($written === false) {
+			throw new Q_Exception_FilePermissions(array(
+				'action' => 'write',
+				'filename' => $tmp,
+				'recommendation' => ' Please set the app local directory to be writable.'
+			));
+		}
+		if (!@link($tmp, $filename) && !file_exists($filename)) {
+			@rename($tmp, $filename); // filesystems without hard links
+		}
+		@unlink($tmp);
+		$entropy = self::readEntropy($filename);
+		if (!isset($entropy)) {
+			throw new Q_Exception_FilePermissions(array(
+				'action' => 'create',
+				'filename' => $filename,
+				'recommendation' => ' Please set the app local directory to be writable.'
+			));
+		}
+		return $entropy;
+	}
 
-		return $secret = hash('sha256', implode("\t", $parts));
+	/**
+	 * @method readEntropy
+	 * @static
+	 * @protected
+	 * @param {string} $filename
+	 * @return {string|null} The entropy, or null if the file doesn't exist
+	 * @throws {Q_Exception_FailedValidation} If the file exists but isn't 64 hex characters
+	 */
+	protected static function readEntropy($filename)
+	{
+		if (!is_file($filename)) {
+			return null;
+		}
+		$entropy = trim((string)@file_get_contents($filename));
+		if (!preg_match('/^[0-9a-f]{64}$/', $entropy)) {
+			throw new Q_Exception_FailedValidation(array(
+				'message' => "$filename should contain 64 hex characters. Delete it to generate new entropy."
+			));
+		}
+		return $entropy;
 	}
 
 	/**
@@ -2364,7 +2420,7 @@ class Q_Utils
 		$lengths = 3,
 		$delimiter = DIRECTORY_SEPARATOR,
 		$internalDelimiter = '/',
-		$checkRegEx = '/^[a-zA-Z0-9\.\-\_]{1,31}$/'
+		$checkRegEx = '/^[a-zA-Z0-9\.\-\_~]{1,63}$/'
 	) {
 		if (isset($checkRegEx)) {
 			if (!preg_match($checkRegEx, $id)) {

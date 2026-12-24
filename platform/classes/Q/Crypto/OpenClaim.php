@@ -52,6 +52,11 @@ class Q_Crypto_OpenClaim
     // Skipping 27 bytes gives Q_ECC the 64-byte X||Y it expects.
     private const P256_SPKI_PREFIX_LEN = 27;
 
+    // P-384 SPKI DER prefix length.
+    // SPKI DER = 24-byte ASN.1 prefix + 0x04 uncompressed marker + 96-byte X||Y.
+    // Skipping 25 bytes gives Q_ECC the 96-byte X||Y it expects.
+    private const P384_SPKI_PREFIX_LEN = 25;
+
     // ─── Canonicalization ─────────────────────────────────────────────────────
 
     /**
@@ -167,6 +172,9 @@ class Q_Crypto_OpenClaim
      *
      * Pass $existing = ['keys'=>[], 'signatures'=>[]] for multisig.
      *
+     * Use SLH-DSA-128S for SLH-DSA-SHA2-128s (SPHINCS+) signatures.
+     * The existing data:key/sphincs128s URI is retained for claim compatibility.
+     *
      * @method sign
      * @static
      * @param  array  $claim
@@ -178,14 +186,16 @@ class Q_Crypto_OpenClaim
     {
         self::_validateNumbers($claim);
 
-        // Derive P-256 keypair from secret (HKDF-SHA256, same as JS internalKeypair ES256)
+        $format = $existing['format'] ?? 'ES384';
+
+        // Derive keypair to build the key URI
         $kp = Q_Crypto::internalKeypair([
             'secret' => $secret,
-            'format' => 'ES256'
+            'format' => $format
         ]);
 
-        // Build SPKI key URI from raw uncompressed public key (65 bytes: 04||X||Y)
-        $signerKey = self::_rawPublicKeyToKeyString($kp['publicKey']);
+        // Build key URI from public key (format-dependent encoding)
+        $signerKey = self::_publicKeyToKeyString($kp['publicKey'], $format);
 
         // Merge into sorted key+sig state
         $keys = self::_toArray($existing['keys'] ?? ($claim['key'] ?? []));
@@ -200,24 +210,43 @@ class Q_Crypto_OpenClaim
         $tmp['sig'] = $state['signatures'];
         $canon      = self::canonicalize($tmp);
 
-        // Hash the canonical string — Q_Data::digest returns raw binary
-        $digest = Q_Data::digest('sha256', $canon);
-
-        // Sign via Q_ECC (mdanter/phpecc) — no OpenSSL needed
-        // Returns [rHex, sHex] with low-S normalization already applied
-        $rs = Q_ECC::signDigest($digest, bin2hex($kp['privateKey']), 'P256');
-
-        // Pack to raw r||s (64 bytes) for OCP wire format
-        $rawSig = hex2bin(str_pad($rs[0], 64, '0', STR_PAD_LEFT))
-                . hex2bin(str_pad($rs[1], 64, '0', STR_PAD_LEFT));
-
         $idx = array_search($signerKey, $state['keys'], true);
-        $state['signatures'][$idx] = base64_encode($rawSig);
+
+        // Delegate raw signing to Q_Crypto::signRaw()
+        $result = Q_Crypto::signRaw($canon, $secret, $format, [
+            'xmssState' => $existing['xmssState'] ?? null
+        ]);
+        $state['signatures'][$idx] = base64_encode($result['signature']);
 
         return array_merge($claim, [
             'key' => $state['keys'],
             'sig' => $state['signatures']
         ]);
+    }
+
+    /**
+     * Build a key URI from a public key, format-specific encoding.
+     * @private
+     */
+    private static function _publicKeyToKeyString(string $publicKey, string $format): string
+    {
+        $fmt = strtoupper($format);
+        if ($fmt === 'ML-DSA-65') {
+            return self::_pqPublicKeyToKeyString($publicKey);
+        }
+        if ($fmt === 'EDDSA') {
+            return 'data:key/eddsa;base64,' . base64_encode($publicKey);
+        }
+        if (in_array($fmt, ['SLH-DSA-128S', 'SLH-DSA-SHA2-128S', 'SPHINCS128S', 'SPHINCS+-SHA2-128S'], true)) {
+            return 'data:key/sphincs128s;base64,' . base64_encode($publicKey);
+        }
+        if ($fmt === 'XMSS20') {
+            return 'data:key/xmss20;base64,' . base64_encode($publicKey);
+        }
+        if ($fmt === 'ES384' || $fmt === 'P384') {
+            return self::_rawPublicKeyToKeyString384($publicKey);
+        }
+        return self::_rawPublicKeyToKeyString($publicKey);
     }
 
     // ─── Verify ───────────────────────────────────────────────────────────────
@@ -273,33 +302,7 @@ class Q_Crypto_OpenClaim
                 if (!$ko) { continue; }
                 $fmt = strtoupper($ko['fmt'] ?? '');
 
-                // ── ES256 ──────────────────────────────────────────────────
-                if ($fmt === 'ES256') {
-                    try {
-                        // ko['value'] = raw SPKI DER bytes (parseDataKey base64-decoded it)
-                        // Skip the fixed 27-byte P-256 SPKI prefix → 64-byte X||Y for Q_ECC
-                        $spkiDer      = $ko['value'];
-                        $rawPublicKey = substr($spkiDer, self::P256_SPKI_PREFIX_LEN);
-
-                        if (strlen($rawPublicKey) !== 64) {
-                            continue; // not a valid P-256 X||Y point
-                        }
-
-                        $sigRaw = base64_decode($sig);
-                        if (strlen($sigRaw) !== 64) { continue; }
-
-                        // Split r||s into hex strings for Q_ECC::verifyDigest
-                        $rHex = bin2hex(substr($sigRaw, 0, 32));
-                        $sHex = bin2hex(substr($sigRaw, 32, 32));
-
-                        // Q_ECC::verifyDigest accepts raw 64-byte X||Y public key
-                        $ok = Q_ECC::verifyDigest($digest, [$rHex, $sHex], $rawPublicKey, 'P256');
-                        if ($ok) { $valid++; break; }
-                    } catch (\Exception $e) { /* try next */ }
-                    continue;
-                }
-
-                // ── EIP712 ────────────────────────────────────────────────
+                // ── EIP712 (special: ecrecover, not raw-verify) ──────────
                 if ($fmt === 'EIP712') {
                     try {
                         if (Q_Crypto_OpenClaim_EVM::verify($claim, $sig, (string)$ko['value'])) {
@@ -309,6 +312,53 @@ class Q_Crypto_OpenClaim
                     } catch (\Exception $e) { /* try next */ }
                     continue;
                 }
+
+                // ── ES256: need SPKI unwrapping before verifyRaw ─────────
+                if ($fmt === 'ES256') {
+                    try {
+                        $spkiDer      = $ko['value'];
+                        $rawPublicKey = substr($spkiDer, self::P256_SPKI_PREFIX_LEN);
+                        if (strlen($rawPublicKey) !== 64) { continue; }
+
+                        $sigRaw = base64_decode($sig);
+                        if (strlen($sigRaw) !== 64) { continue; }
+
+                        if (Q_Crypto::verifyRaw($canon, $sigRaw, $rawPublicKey, 'ES256')) {
+                            $valid++;
+                            break;
+                        }
+                    } catch (\Exception $e) { /* try next */ }
+                    continue;
+                }
+
+                // ── ES384: need SPKI unwrapping before verifyRaw ─────────
+                if ($fmt === 'ES384') {
+                    try {
+                        $spkiDer      = $ko['value'];
+                        $rawPublicKey = substr($spkiDer, self::P384_SPKI_PREFIX_LEN);
+                        if (strlen($rawPublicKey) !== 96) { continue; }
+
+                        $sigRaw = base64_decode($sig);
+                        if (strlen($sigRaw) !== 96) { continue; }
+
+                        if (Q_Crypto::verifyRaw($canon, $sigRaw, $rawPublicKey, 'ES384')) {
+                            $valid++;
+                            break;
+                        }
+                    } catch (\Exception $e) { /* try next */ }
+                    continue;
+                }
+
+                // ── All other formats: delegate to Q_Crypto::verifyRaw ───
+                // EdDSA, ML-DSA-65, SPHINCS128S, XMSS20
+                try {
+                    $sigRaw = base64_decode($sig);
+                    $pkRaw  = is_string($ko['value']) ? $ko['value'] : '';
+                    if (Q_Crypto::verifyRaw($canon, $sigRaw, $pkRaw, $fmt)) {
+                        $valid++;
+                        break;
+                    }
+                } catch (\Exception $e) { /* try next */ }
             }
         }
 
@@ -410,6 +460,16 @@ class Q_Crypto_OpenClaim
      *
      * @private
      */
+    /**
+     * Build a data:key/ml-dsa-65;base64,<raw-pk> URI from a 1952-byte ML-DSA-65 public key.
+     * No SPKI wrapping — the raw public key bytes are used directly.
+     * @private
+     */
+    private static function _pqPublicKeyToKeyString(string $publicKey): string
+    {
+        return 'data:key/ml-dsa-65;base64,' . base64_encode($publicKey);
+    }
+
     private static function _rawPublicKeyToKeyString(string $rawPublicKey): string
     {
         // 26-byte fixed P-256 SPKI prefix (hex):
@@ -422,5 +482,125 @@ class Q_Crypto_OpenClaim
         $prefix = hex2bin('3059301306072a8648ce3d020106082a8648ce3d030107034200');
         $spki   = $prefix . $rawPublicKey;  // rawPublicKey is 65 bytes including 0x04
         return 'data:key/es256;base64,' . base64_encode($spki);
+    }
+
+    private static function _rawPublicKeyToKeyString384(string $rawPublicKey): string
+    {
+        // P-384 SPKI DER prefix (hex):
+        //   3076       SEQUENCE (118 bytes total)
+        //     3010     SEQUENCE AlgorithmIdentifier
+        //       0607 2a8648ce3d0201     OID ecPublicKey
+        //       0605 2b81040022         OID secp384r1
+        //     0362 00  BIT STRING (98 bytes, 0 unused bits)
+        //   then the 97-byte uncompressed point follows (04||X||Y)
+        $prefix = hex2bin('3076301006072a8648ce3d020106052b81040022036200');
+        $spki   = $prefix . $rawPublicKey;  // rawPublicKey is 97 bytes including 0x04
+        return 'data:key/es384;base64,' . base64_encode($spki);
+    }
+
+    // ─── SLH-DSA subprocess delegation ──────────────────────────────────────
+
+    /**
+     * Find the sphincs-helper.js script alongside this file (or in the
+     * platform/classes/Q/Crypto/ directory).
+     */
+    private static function _sphincsHelperPath(): string
+    {
+        $candidates = [
+            __DIR__ . '/sphincs-helper.js',
+            dirname(__DIR__, 3) . '/plugins/Q/node_modules/.bin/sphincs-helper.js',
+        ];
+        foreach ($candidates as $p) {
+            if (file_exists($p)) return $p;
+        }
+        throw new \Exception('Q_Crypto_OpenClaim: sphincs-helper.js not found — install it alongside OpenClaim.php');
+    }
+
+    /**
+     * Run an SLH-DSA operation via Node subprocess.
+     *
+     * @param  string $op    'keygen'|'sign'|'verify'
+     * @param  array  $data  Payload (all binary values must be base64-encoded)
+     * @return mixed         Decoded helper response
+     * @internal Called by Q_Crypto.
+     */
+    public static function _sphincsNodeOp(string $op, array $data): mixed
+    {
+        $helper  = self::_sphincsHelperPath();
+        $input   = json_encode(array_merge(['op' => $op], $data));
+        $cmd     = 'node ' . escapeshellarg($helper);
+
+        $desc = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmd, $desc, $pipes);
+        if (!is_resource($proc)) throw new \Exception('Q_Crypto_OpenClaim: failed to launch sphincs-helper');
+
+        fwrite($pipes[0], $input);
+        fclose($pipes[0]);
+
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($proc);
+
+        $result = json_decode($stdout, true);
+        if (!is_array($result)) {
+            throw new \Exception('sphincs-helper error: ' . $stderr);
+        }
+        return $result;
+    }
+
+    /**
+     * Verify an SLH-DSA signature via Node subprocess.
+     * @internal Called by Q_Crypto.
+     */
+    public static function _sphincsNodeVerify(string $sigB64, string $msg, string $pk): bool
+    {
+        // helper expects { sig: base64, msg: base64, pk: base64 } and returns { ok: bool }
+        $result = self::_sphincsNodeOp('verify', [
+            'sig' => $sigB64,
+            'msg' => base64_encode($msg),
+            'pk'  => base64_encode($pk),
+        ]);
+        return (bool)($result['ok'] ?? false);
+    }
+
+    // ─── Key generation helpers ───────────────────────────────────────────────
+
+    /**
+     * Generate an EdDSA (Ed25519) keypair from a 32-byte seed using libsodium.
+     * Returns ['publicKey' => 32 bytes, 'privateKey' => 32 bytes seed].
+     */
+    public static function keygenEddsa(string $seed): array
+    {
+        if (strlen($seed) < 32) throw new \Exception('EdDSA keygen: seed must be 32 bytes');
+        $seed32   = substr($seed, 0, 32);
+        $combined = sodium_crypto_sign_seed_keypair($seed32);
+        return [
+            'publicKey'  => sodium_crypto_sign_publickey($combined),  // 32 bytes
+            'privateKey' => $seed32,                                   // 32-byte seed
+        ];
+    }
+
+    /**
+     * Generate a SLH-DSA-SHA2-128s keypair from a seed via Node.
+     * SLH-DSA-SHA2-128s requires exactly 48 bytes (SK_SEED‖SK_PRF‖PK_SEED, 16 each).
+     * If $seed is longer the first 48 bytes are used; if shorter an exception is thrown.
+     * Returns ['publicKey' => 32 bytes, 'privateKey' => 96 bytes (SK‖PK)].
+     */
+    public static function keygenSphincS(string $seed): array
+    {
+        if (strlen($seed) < 48) throw new \Exception('SLH-DSA-SHA2-128s keygen: seed must be at least 48 bytes');
+        $seed48 = substr($seed, 0, 48);
+        $result = self::_sphincsNodeOp('keygen', ['seed' => base64_encode($seed48)]);
+        // helper returns { publicKey, secretKey }
+        return [
+            'publicKey'  => base64_decode($result['publicKey']),
+            'privateKey' => base64_decode($result['secretKey']),
+        ];
     }
 }

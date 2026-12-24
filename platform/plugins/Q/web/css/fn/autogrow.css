@@ -1,0 +1,23 @@
+/* Q/autogrow — static styles (sizing stays in JS) */
+
+.Q_autogrow_container {
+	padding: 0;
+	margin: 0;
+}
+
+textarea.Q_autogrow {
+	resize: none;
+	overflow: hidden;
+}
+
+.Q_tester {
+	position: absolute;
+	top: -9999px;
+	left: -9999px;
+	visibility: hidden;
+	pointer-events: none;
+	width: auto;
+	max-width: none;
+	max-height: none;
+	white-space: nowrap;
+}

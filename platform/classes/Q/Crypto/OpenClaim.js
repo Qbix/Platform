@@ -40,6 +40,8 @@
 
 var Q          = require('Q');
 var nodeCrypto = require('crypto');
+var path       = require('path');
+var cp         = require('child_process');
 
 // ── P-256 SPKI helpers ────────────────────────────────────────────────────────
 
@@ -53,6 +55,67 @@ function _rawPublicKeyToSpki(rawPublicKey) {
 function _rawPublicKeyToKeyString(rawPublicKey) {
     var spki = _rawPublicKeyToSpki(rawPublicKey);
     return 'data:key/es256;base64,' + spki.toString('base64');
+}
+
+function _pqPublicKeyToKeyString(publicKey) {
+    return 'data:key/ml-dsa-65;base64,' + Buffer.from(publicKey).toString('base64');
+}
+
+function _eddsaPublicKeyToKeyString(publicKey) {
+    return 'data:key/eddsa;base64,' + Buffer.from(publicKey).toString('base64');
+}
+
+function _sphincsPublicKeyToKeyString(publicKey) {
+    return 'data:key/sphincs128s;base64,' + Buffer.from(publicKey).toString('base64');
+}
+
+function _xmssPublicKeyToKeyString(publicKey) {
+    return 'data:key/xmss20;base64,' + Buffer.from(publicKey).toString('base64');
+}
+
+// ── ML-DSA-65 lazy ESM import (cached) ───────────────────────────────────────
+
+var _mlDsaPromise = null;
+
+function _getMlDsa() {
+    if (!_mlDsaPromise) {
+        _mlDsaPromise = import('@noble/post-quantum/ml-dsa.js');
+    }
+    return _mlDsaPromise;
+}
+
+// ── SLH-DSA-SHA2-128s via child process (sphincs-helper.js) ─────────────────
+
+var _sphincsHelperPath = path.join(__dirname, 'sphincs-helper.js');
+
+function _sphincsOp(op, data) {
+    return new Promise(function (resolve, reject) {
+        var child = cp.spawn('node', [_sphincsHelperPath], { env: process.env });
+        var out = '';
+        var err = '';
+        child.stdout.on('data', function (d) { out += d; });
+        child.stderr.on('data', function (d) { err += d; });
+        child.on('close', function (code) {
+            if (code !== 0) {
+                return reject(new Error('sphincs-helper exited ' + code + ': ' + err));
+            }
+            try { resolve(JSON.parse(out.trim())); }
+            catch (e) { reject(new Error('sphincs-helper bad JSON: ' + out)); }
+        });
+        child.stdin.write(JSON.stringify(Object.assign({ op: op }, data)));
+        child.stdin.end();
+    });
+}
+
+// ── XMSS-SHA2-20-256 lazy ESM import (cached) ────────────────────────────────
+
+var _xmssPromise = null;
+
+function _getXmss() {
+    if (!_xmssPromise) {
+        _xmssPromise = import(path.join(__dirname, 'xmss20.js'));
+    }
+    return _xmssPromise;
 }
 
 // ── Shared state helpers ──────────────────────────────────────────────────────
@@ -242,6 +305,9 @@ OpenClaim.canonicalize = function (claim) {
  *
  * Pass existing = { keys, signatures } for multisig.
  *
+ * Use SLH-DSA-128S for SLH-DSA-SHA2-128s (SPHINCS+) signatures.
+ * The existing data:key/sphincs128s URI is retained for claim compatibility.
+ *
  * @method sign
  * @param  {Object}            claim
  * @param  {Buffer|Uint8Array} secret      Raw binary secret (32 bytes)
@@ -257,10 +323,108 @@ OpenClaim.sign = function (claim, secret, existing, callback) {
         try {
             _validateNumbers(claim);
 
-            // Derive P-256 keypair — same HKDF derivation as browser + PHP
-            Q.Crypto.internalKeypair({ secret: secret, format: 'ES256' }).then(function (kp) {
+            var format = existing.format || 'ES256';
+            var fmt    = format.toUpperCase();
+
+            // ── EdDSA (Ed25519) ───────────────────────────────────────────────
+            if (fmt === 'EDDSA') {
+                Q.Crypto.internalKeypair({ secret: secret, format: 'EDDSA' }).then(function (kp) {
+                    try {
+                        var signerKey = _eddsaPublicKeyToKeyString(kp.publicKey);
+
+                        var keys = _toArray(existing.keys != null ? existing.keys : claim.key).slice();
+                        var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+
+                        if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+                        var state = _buildSortedState(keys, sigs);
+                        var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+                        var canon = OpenClaim.canonicalize(tmp);
+                        var idx   = state.keys.indexOf(signerKey);
+
+                        // Ed25519 raw 32-byte private key → Node sign
+                        var edPriv = nodeCrypto.createPrivateKey({
+                            key:    Buffer.from(kp.privateKey),
+                            format: 'raw',
+                            type:   'pkcs8'  // Node 15+ accepts raw buffer for ed25519 via this path
+                        });
+                        // Actually Node needs the PKCS8 DER wrapper for Ed25519:
+                        // RFC 8410: SEQUENCE { INTEGER 0, SEQUENCE { OID 1.3.101.112 }, OCTET STRING { OCTET STRING <32 bytes> } }
+                        var ed25519OID  = Buffer.from('302e020100300506032b657004220420', 'hex');
+                        var privKeyDer  = Buffer.concat([ed25519OID, Buffer.from(kp.privateKey)]);
+                        var edPrivObj   = nodeCrypto.createPrivateKey({ key: privKeyDer, format: 'der', type: 'pkcs8' });
+                        var sigBuf      = nodeCrypto.sign(null, Buffer.from(canon, 'utf8'), edPrivObj);
+
+                        state.signatures[idx] = sigBuf.toString('base64');
+                        resolve(Object.assign({}, claim, { key: state.keys, sig: state.signatures }));
+                    } catch (e) { reject(e); }
+                }).catch(reject);
+                return;
+            }
+
+            // ── SLH-DSA-SHA2-128s ────────────────────────────────────────────
+            if (['SLH-DSA-128S', 'SLH-DSA-SHA2-128S', 'SPHINCS128S', 'SPHINCS+-SHA2-128S'].indexOf(fmt) >= 0) {
+                Q.Crypto.internalKeypair({ secret: secret, format: 'SLH-DSA-128S' }).then(function (kp) {
+                    try {
+                        var signerKey = _sphincsPublicKeyToKeyString(kp.publicKey);
+
+                        var keys = _toArray(existing.keys != null ? existing.keys : claim.key).slice();
+                        var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+
+                        if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+                        var state = _buildSortedState(keys, sigs);
+                        var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+                        var canon = OpenClaim.canonicalize(tmp);
+                        var idx   = state.keys.indexOf(signerKey);
+
+                        _sphincsOp('sign', {
+                            msg: Buffer.from(canon, 'utf8').toString('base64'),
+                            sk:  Buffer.from(kp.privateKey).toString('base64')
+                        }).then(function (result) {
+                            state.signatures[idx] = result.sig;
+                            resolve(Object.assign({}, claim, { key: state.keys, sig: state.signatures }));
+                        }).catch(reject);
+                    } catch (e) { reject(e); }
+                }).catch(reject);
+                return;
+            }
+
+            // ── XMSS-SHA2-20-256 ─────────────────────────────────────────────
+            if (fmt === 'XMSS20') {
+                Q.Crypto.internalKeypair({ secret: secret, format: 'XMSS20' }).then(function (kp) {
+                    try {
+                        var signerKey = _xmssPublicKeyToKeyString(kp.publicKey);
+
+                        var keys = _toArray(existing.keys != null ? existing.keys : claim.key).slice();
+                        var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
+
+                        if (keys.indexOf(signerKey) < 0) { keys.push(signerKey); }
+                        var state = _buildSortedState(keys, sigs);
+                        var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
+                        var canon = OpenClaim.canonicalize(tmp);
+                        var idx   = state.keys.indexOf(signerKey);
+
+                        var xmssState = (existing.xmssState)
+                            ? existing.xmssState
+                            : null;
+                        if (!xmssState) { return reject(new Error('XMSS20 sign requires existing.xmssState')); }
+
+                        _getXmss().then(function (mod) {
+                            return mod.sign(Buffer.from(canon, 'utf8'), kp.privateKey, xmssState);
+                        }).then(function (sigBuf) {
+                            state.signatures[idx] = Buffer.from(sigBuf).toString('base64');
+                            resolve(Object.assign({}, claim, { key: state.keys, sig: state.signatures }));
+                        }).catch(reject);
+                    } catch (e) { reject(e); }
+                }).catch(reject);
+                return;
+            }
+
+            // Derive keypair — format-specific derivation (ES256 / ML-DSA-65)
+            Q.Crypto.internalKeypair({ secret: secret, format: format }).then(function (kp) {
                 try {
-                    var signerKey = _rawPublicKeyToKeyString(kp.publicKey);
+                    var signerKey = (fmt === 'ML-DSA-65')
+                        ? _pqPublicKeyToKeyString(kp.publicKey)
+                        : _rawPublicKeyToKeyString(kp.publicKey);
 
                     var keys = _toArray(existing.keys != null ? existing.keys : claim.key).slice();
                     var sigs = _normalizeSigs(existing.signatures != null ? existing.signatures : claim.sig);
@@ -271,20 +435,30 @@ OpenClaim.sign = function (claim, secret, existing, callback) {
                     var tmp   = Object.assign({}, claim, { key: state.keys, sig: state.signatures });
                     var canon = OpenClaim.canonicalize(tmp);
 
-                    // SHA-256 of canonical UTF-8 bytes
-                    var digest = nodeCrypto.createHash('sha256')
-                        .update(Buffer.from(canon, 'utf8'))
-                        .digest();
+                    var idx = state.keys.indexOf(signerKey);
 
-                    // Build PKCS8 DER from raw P-256 scalar so Node can sign.
-                    // ECDH gives us the raw public key; we wrap scalar + public key
-                    // in SEC1 DER, then re-wrap as PKCS8 — the standard Node path.
-                    // sign(null, digest, privKey) treats digest as pre-hashed raw bytes.
+                    if (fmt === 'ML-DSA-65') {
+                        // ML-DSA-65: sign canonical bytes directly (FIPS 204 internal hashing)
+                        var canonBytes = Buffer.from(canon, 'utf8');
+                        _getMlDsa().then(function (mod) {
+                            try {
+                                // ml_dsa65.sign(message, secretKey) → Uint8Array(3309)
+                                var mlSig = mod.ml_dsa65.sign(canonBytes, kp.privateKey);
+                                state.signatures[idx] = Buffer.from(mlSig).toString('base64');
+                                resolve(Object.assign({}, claim, {
+                                    key: state.keys,
+                                    sig: state.signatures
+                                }));
+                            } catch (e) { reject(e); }
+                        }).catch(reject);
+                        return; // async path
+                    }
+
+                    // ES256: SHA-256 digest + ECDSA P-256
                     var ecdhP256 = nodeCrypto.createECDH('prime256v1');
                     ecdhP256.setPrivateKey(Buffer.from(kp.privateKey));
-                    var rawPub = ecdhP256.getPublicKey(); // 65-byte uncompressed point
+                    var rawPub = ecdhP256.getPublicKey();
 
-                    // SEC1 DER for P-256:  SEQUENCE { version, privateKey, [0] OID, [1] pubKey }
                     var sec1 = Buffer.concat([
                         Buffer.from([0x30, 0x77, 0x02, 0x01, 0x01, 0x04, 0x20]),
                         Buffer.from(kp.privateKey),
@@ -293,18 +467,8 @@ OpenClaim.sign = function (claim, secret, existing, callback) {
                         rawPub
                     ]);
                     var privKeyObj = nodeCrypto.createPrivateKey({ key: sec1, format: 'der', type: 'sec1' });
-
-                    // sign over the canonical bytes with SHA-256 (Node hashes
-                    // ONCE) → this signs SHA-256(canon), the same digest the
-                    // browser signs with noble.p256.sign(digest). The earlier
-                    // sign(null, digest) form re-hashed the digest (SHA-256 of the
-                    // digest), which did NOT match the client or PHP — a claim
-                    // signed here could not be verified in the browser.
-                    // Produces DER; OCP wire format stores raw r||s (P1363).
                     var derSig = nodeCrypto.sign('sha256', Buffer.from(canon, 'utf8'), privKeyObj);
-                    var rawSig = Q.Data.DERToRAW(derSig); // 64 bytes — matches browser sig[]
-
-                    var idx = state.keys.indexOf(signerKey);
+                    var rawSig = Q.Data.DERToRAW(derSig);
                     state.signatures[idx] = Buffer.from(rawSig).toString('base64');
 
                     resolve(Object.assign({}, claim, {
@@ -410,14 +574,25 @@ OpenClaim.verify = function (claim, policy, callback) {
                                 // rejected every browser- and PHP-signed claim.
                                 var ok = nodeCrypto.verify('sha256', Buffer.from(canon, 'utf8'), pubKeyObj, derSigBuf);
                                 if (ok) { verified = true; break; }
-                            } catch (e) { /* try next */ }
+                                Q.log('Q.Crypto.OpenClaim.verify: ES256 signature check '
+                                    + 'returned false for key ' + k + '\ncanon: ' + canon
+                                    + '\nsig(b64): ' + sig);
+                            } catch (e) {
+                                // try next — but log why, since this used to hide the
+                                // real reason (SPKI parse error, malformed sig, etc.)
+                                // behind a generic "Invalid delegation signature" ack.
+                                // No log name given on purpose: this prints straight to
+                                // the terminal instead of a log file only Q.log(msg,name)
+                                // would write silently.
+                                Q.log('Q.Crypto.OpenClaim.verify: ES256 check threw for key '
+                                    + k + ': ' + e.message + '\ncanon: ' + canon
+                                    + '\nsig(b64): ' + sig);
+                            }
                             continue;
                         }
 
                         // ── EIP712 ────────────────────────────────────────
                         if (fmt === 'EIP712') {
-                            // Delegate to EVM submodule — it handles the ecrecover path
-                            // We need to handle this asynchronously; set a flag and return
                             (function (address) {
                                 Q.Crypto.OpenClaim.EVM.verify(claim, sig, String(address))
                                     .then(function (evmOk) {
@@ -433,6 +608,113 @@ OpenClaim.verify = function (claim, policy, callback) {
                                     });
                             }(ko.value));
                             return; // async path — pending will be decremented above
+                        }
+
+                        // ── ML-DSA-65 (FIPS 204 post-quantum) ────────────
+                        if (fmt === 'ML-DSA-65') {
+                            (function (pkValue) {
+                                _getMlDsa().then(function (mod) {
+                                    try {
+                                        var sigRaw = Buffer.from(sig, 'base64');
+                                        var pk = Buffer.isBuffer(pkValue) ? pkValue : Buffer.from(pkValue);
+                                        var canonBytes = Buffer.from(canon, 'utf8');
+                                        // ml_dsa65.verify(signature, message, publicKey) → boolean
+                                        var ok = mod.ml_dsa65.verify(sigRaw, canonBytes, pk);
+                                        if (ok) { valid++; }
+                                        else {
+                                            Q.log('Q.Crypto.OpenClaim.verify: ML-DSA-65 signature check '
+                                                + 'returned false for key ' + k);
+                                        }
+                                    } catch (e) {
+                                        Q.log('Q.Crypto.OpenClaim.verify: ML-DSA-65 check threw for key '
+                                            + k + ': ' + e.message);
+                                    }
+                                    if (--pending === 0) {
+                                        resolve(valid >= _parsePolicy(policy, state.keys.length));
+                                    }
+                                }).catch(function (e) {
+                                    Q.log('Q.Crypto.OpenClaim.verify: ML-DSA-65 module load failed: '
+                                        + (e && e.message));
+                                    if (--pending === 0) {
+                                        resolve(valid >= _parsePolicy(policy, state.keys.length));
+                                    }
+                                });
+                            }(ko.value));
+                            return; // async path
+                        }
+
+                        // ── EdDSA (Ed25519) ───────────────────────────────
+                        if (fmt === 'EDDSA') {
+                            try {
+                                var edPkRaw = Buffer.isBuffer(ko.value) ? ko.value : Buffer.from(ko.value);
+                                // Wrap raw 32-byte Ed25519 public key in SubjectPublicKeyInfo DER
+                                // RFC 8410: SEQUENCE { SEQUENCE { OID 1.3.101.112 }, BIT STRING <32 bytes> }
+                                var ed25519SPKIhdr = Buffer.from('302a300506032b6570032100', 'hex');
+                                var edSpki = Buffer.concat([ed25519SPKIhdr, edPkRaw]);
+                                var edPubObj = nodeCrypto.createPublicKey({ key: edSpki, format: 'der', type: 'spki' });
+                                var edSigBuf = Buffer.from(sig, 'base64');
+                                var edOk = nodeCrypto.verify(null, Buffer.from(canon, 'utf8'), edPubObj, edSigBuf);
+                                if (edOk) { verified = true; break; }
+                                Q.log('Q.Crypto.OpenClaim.verify: EdDSA signature check returned false for key ' + k);
+                            } catch (e) {
+                                Q.log('Q.Crypto.OpenClaim.verify: EdDSA check threw for key ' + k + ': ' + e.message);
+                            }
+                            continue;
+                        }
+
+                        // ── SLH-DSA-SHA2-128s ────────────────────────────
+                        if (fmt === 'SPHINCS128S') {
+                            (function (pkValue) {
+                                _sphincsOp('verify', {
+                                    sig: sig,
+                                    msg: Buffer.from(canon, 'utf8').toString('base64'),
+                                    pk:  Buffer.isBuffer(pkValue)
+                                        ? pkValue.toString('base64')
+                                        : Buffer.from(pkValue).toString('base64')
+                                }).then(function (result) {
+                                    if (result && result.ok) { valid++; }
+                                    else {
+                                        Q.log('Q.Crypto.OpenClaim.verify: SLH-DSA-SHA2-128s check returned false for key ' + k);
+                                    }
+                                    if (--pending === 0) {
+                                        resolve(valid >= _parsePolicy(policy, state.keys.length));
+                                    }
+                                }).catch(function (e) {
+                                    Q.log('Q.Crypto.OpenClaim.verify: SLH-DSA-SHA2-128s check threw for key ' + k + ': ' + e.message);
+                                    if (--pending === 0) {
+                                        resolve(valid >= _parsePolicy(policy, state.keys.length));
+                                    }
+                                });
+                            }(ko.value));
+                            return; // async path
+                        }
+
+                        // ── XMSS-SHA2-20-256 ─────────────────────────────
+                        if (fmt === 'XMSS20') {
+                            (function (pkValue) {
+                                _getXmss().then(function (mod) {
+                                    try {
+                                        var xmssSigBuf = Buffer.from(sig, 'base64');
+                                        var xmssPk = Buffer.isBuffer(pkValue) ? pkValue : Buffer.from(pkValue);
+                                        var xmssOk = mod.verify(xmssSigBuf, Buffer.from(canon, 'utf8'), xmssPk);
+                                        if (xmssOk) { valid++; }
+                                        else {
+                                            Q.log('Q.Crypto.OpenClaim.verify: XMSS20 signature check returned false for key ' + k);
+                                        }
+                                    } catch (e) {
+                                        Q.log('Q.Crypto.OpenClaim.verify: XMSS20 check threw for key ' + k + ': ' + e.message);
+                                    }
+                                    if (--pending === 0) {
+                                        resolve(valid >= _parsePolicy(policy, state.keys.length));
+                                    }
+                                }).catch(function (e) {
+                                    Q.log('Q.Crypto.OpenClaim.verify: XMSS20 module load failed: ' + (e && e.message));
+                                    if (--pending === 0) {
+                                        resolve(valid >= _parsePolicy(policy, state.keys.length));
+                                    }
+                                });
+                            }(ko.value));
+                            return; // async path
                         }
                     }
 

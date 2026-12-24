@@ -216,16 +216,26 @@ Q.Tool.define("Q/pdf", function (options) {
 			i++;
 		}
 	
-		// Create canvas
+		// Create canvas. Back it at devicePixelRatio so the page is crisp on
+		// 2x/3x screens, while the CSS box stays at the layout (viewport) size.
+		// dpr is clamped so the real backing still respects state.maxCanvas
+		// (the memory guard is about actual pixels, not CSS pixels).
+		var dpr = Math.max(1, window.devicePixelRatio || 1);
+		var maxDpr = Math.sqrt(state.maxCanvas / (viewport.width * viewport.height));
+		if (dpr > maxDpr) { dpr = Math.max(1, maxDpr); }
+
 		var canvas = document.createElement("canvas");
-		canvas.height = viewport.height;
-		canvas.width = viewport.width;
+		canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+		canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+		canvas.style.width = Math.floor(viewport.width) + "px";
+		canvas.style.height = Math.floor(viewport.height) + "px";
 		var context = canvas.getContext("2d");
-	
-		// Render PDF page to canvas
+
+		// Render PDF page to canvas (device transform scaled to match dpr)
 		page.render({
 			canvasContext: context,
-			viewport: viewport
+			viewport: viewport,
+			transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null
 		});
 	
 		tool.element.appendChild(canvas);

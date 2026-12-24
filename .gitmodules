@@ -64,3 +64,21 @@
 [submodule "platform/plugins/Twitter"]
 	path = platform/plugins/Twitter
 	url = https://github.com/Qbix/Twitter
+[submodule "platform/plugins/Q/web/js/safescript"]
+	path = platform/plugins/Q/web/js/safescript
+	url = https://github.com/SafeScript/safescript
+[submodule "platform/plugins/Editors"]
+	path = platform/plugins/Editors
+	url = https://github.com/Qbix/Editors.git
+[submodule "platform/Q/plugins/Communications"]
+	path = platform/Q/plugins/Communications
+	url = https://github.com/Qbix/Communications
+[submodule "platform/plugins/Facebook"]
+	path = platform/plugins/Facebook
+	url = https://github.com/Qbix/Facebook.git
+[submodule "platform/plugins/Instagram"]
+	path = platform/plugins/Instagram
+	url = https://github.com/Qbix/Instagram.git
+[submodule "platform/plugins/Forum"]
+	path = platform/plugins/Forum
+	url = https://github.com/Qbix/Forum

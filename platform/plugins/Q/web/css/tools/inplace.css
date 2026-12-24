@@ -2,7 +2,7 @@
 .Q_inplace_tool .Q_inplace_tool_container.Q_inplace_textarea { display: block; }
 
 .Q_inplace_textarea .Q_placeholders_container { overflow: hidden; }
-.Q_inplace_tool .Q_inplace_tool_editbuttons { display: none; position: absolute; left: 0; z-index: 8000; }
+.Q_inplace_tool .Q_inplace_tool_editbuttons { display: none; position: absolute; left: 0; z-index: 8000; line-height: 1px; }
 .Q_inplace_tool .Q_inplace_tool_editbuttons button { display: inline; color: black !important; }
 .Q_inplace_tool .Q_inplace_tool_static { display: inline-block; border: solid 1px transparent; cursor: default; }
 .Q_inplace_tool .Q_inplace_tool_blockstatic { display: block; border: solid 1px transparent; cursor: default; }
@@ -20,9 +20,14 @@
 	background: inherit;
 	color: inherit;	
 }
-.Q_inplace_tool .Q_hover .Q_inplace_tool_editbuttons { background-color: #EEE; display: inline; }
+.Q_inplace_tool .Q_hover .Q_inplace_tool_editbuttons,
+.Q_inplace_tool_container[data-editbuttons="true"] .Q_inplace_tool_editbuttons {
+	background-color: #EEE;
+	display: inline;
+}
 .Q_inplace_tool .Q_inplace_tool_fieldinput { max-height: 500px; text-align: inherit; }
 .Q_inplace_tool .Q_inplace_tool_undermessage { display: none; position: absolute; bottom: -18px; left: 10px; min-width: 100px; }
+.Q_inplace_tool_container[data-undermessage="true"] .Q_inplace_tool_undermessage { display: block; }
 .Q_inplace_tool .Q_error { background-color: #FEE; }
 
 .Q_inplace_tool .Q_inplace_tool_form { display: none; }
@@ -35,6 +40,8 @@
 .Q_inplace_tool .Q_editing .Q_inplace_tool_invisible { display: block; visibility: hidden; position: absolute; top: -20px; z-index: 1; }
 .Q_inplace_tool .Q_inplace_tool_buttons { position: absolute; left: 0; z-index: 8000; min-width: 200px; line-height: 1px; text-align: left !important; color: black !important; }
 .Q_inplace_tool .Q_inplace_tool_buttons button { padding: 0 3px 0 20px !important; margin: 0 1px !important; background-color: #EEE; display: inline; color: black !important; box-shadow: 2px 2px 15px rgba(0, 0, 0, 0.5); }
+.Q_inplace_tool .Q_inplace_tool_buttons .Q_inplace_tool_save { display: none; }
+.Q_inplace_tool_container[data-dirty="true"] .Q_inplace_tool_buttons .Q_inplace_tool_save { display: inline; }
 .Q_inplace_tool .Q_nocancel button.Q_inplace_tool_cancel { display: none; }
 
 * html .Q_inplace_tool .Q_inplace_tool_editbuttons,

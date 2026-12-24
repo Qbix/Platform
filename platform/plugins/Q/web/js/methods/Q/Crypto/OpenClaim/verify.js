@@ -92,28 +92,38 @@ Q.exports(function (Q) {
 
 		var fmt = String(ko.fmt || "").toUpperCase();
 
-		// ── ES256 ─────────────────────────────────────────────────────────────
+		// ── EIP712 (special: ecrecover, not raw-verify) ──────────────────
+		if (fmt === "EIP712") {
+			return Q.Crypto.OpenClaim.EVM.verify(
+				claim,
+				sig,
+				String(ko.value)
+			).then(function (evmOk) {
+				if (evmOk) { return true; }
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			}).catch(function () {
+				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+			});
+		}
+
+		// ── ES256: SPKI unwrapping then verifyRaw ────────────────────────
 		if (fmt === "ES256") {
 			var spki = ko.value instanceof Uint8Array
 				? ko.value
 				: Q.Data.fromBase64(String(ko.value));
 
+			// SubtleCrypto ECDSA verify needs SPKI import + raw r||s sig
+			// This is format-specific enough to keep inline rather than
+			// routing through verifyRaw (which would need SPKI wrapping)
 			return crypto.subtle.importKey(
-				"spki",
-				spki,
+				"spki", spki,
 				{ name: "ECDSA", namedCurve: "P-256" },
-				false,
-				["verify"]
+				false, ["verify"]
 			).then(function (cryptoKey) {
-				// sig[] stores base64 raw r||s (64 bytes)
-				// SubtleCrypto verify with {hash:"SHA-256"} accepts
-				// raw r||s for ECDSA P-256 (IEEE P1363 format)
 				var sigBytes = Q.Data.fromBase64(sig);
 				return crypto.subtle.verify(
 					{ name: "ECDSA", hash: "SHA-256" },
-					cryptoKey,
-					sigBytes,  // raw r||s
-					data       // raw canonical bytes — subtle hashes once
+					cryptoKey, sigBytes, data
 				);
 			}).then(function (ok) {
 				if (ok) { return true; }
@@ -123,24 +133,48 @@ Q.exports(function (Q) {
 			});
 		}
 
-		// ── EIP712 ────────────────────────────────────────────────────────────
-		if (fmt === "EIP712") {
-			// Delegate to Q.Crypto.OpenClaim.EVM.verify
-			// which uses Q.Crypto.verify({format:"EIP712",...})
-			return Q.Crypto.OpenClaim.EVM.verify(
-				claim,
-				sig,
-				String(ko.value) // expected address
-			).then(function (evmOk) {
-				if (evmOk) { return true; }
+		// ── ES384: SPKI unwrapping then SubtleCrypto verify ─────────────
+		if (fmt === "ES384") {
+			var spki384 = ko.value instanceof Uint8Array
+				? ko.value
+				: Q.Data.fromBase64(String(ko.value));
+
+			return crypto.subtle.importKey(
+				"spki", spki384,
+				{ name: "ECDSA", namedCurve: "P-384" },
+				false, ["verify"]
+			).then(function (cryptoKey384) {
+				var sigBytes384 = Q.Data.fromBase64(sig);
+				return crypto.subtle.verify(
+					{ name: "ECDSA", hash: "SHA-384" },
+					cryptoKey384, sigBytes384, data
+				);
+			}).then(function (ok) {
+				if (ok) { return true; }
 				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
 			}).catch(function () {
 				return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
 			});
 		}
 
-		// Unknown format — skip
-		return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+		// ── All other formats: delegate to Q.Crypto.verifyRaw ────────────
+		// EdDSA, ML-DSA-65, SLH-DSA-128S, XMSS20
+		var sigBytes = Q.Data.fromBase64(sig);
+		var pk = ko.value instanceof Uint8Array
+			? ko.value
+			: Q.Data.fromBase64(String(ko.value));
+
+		return Q.Crypto.verifyRaw({
+			data:      data,
+			signature: sigBytes,
+			publicKey: pk,
+			format:    fmt
+		}).then(function (ok) {
+			if (ok) { return true; }
+			return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+		}).catch(function () {
+			return _tryKeyObjs(keyObjs, idx + 1, sig, data, claim);
+		});
 	}
 
 	// ── Helpers ───────────────────────────────────────────────────────────────

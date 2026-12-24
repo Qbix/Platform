@@ -80,13 +80,30 @@ Q.Tool.define("Q/columns", function(options) {
 		if (Q.info.isMobile && state.closeFromTitleClick) {
 			selector = '.Q_columns_title';
 		}
-		$toolElement.on(Q.Pointer.fastclick, selector, function(){
+		// This constructor is assumed above to run exactly once per
+		// element's lifetime ("no need for key, it will be removed when
+		// tool element is removed") -- true for a normal close+reopen,
+		// but not for Q/tabs' "retain" tab-caching (see tabs.js
+		// switchTo()'s beforeFillSlots/handler), which tears this tool
+		// down via Q.Tool.remove() while leaving this exact element in
+		// the DOM, then reconstructs it on that same surviving element
+		// when the tab is switched back to. Without .off() first, that
+		// reconstruction stacks a second delegated handler here
+		// alongside the original's, which still closes over the
+		// torn-down tool's own (by-then-stale) state -- confirmed live:
+		// clicking close afterward let the stale handler remove the
+		// column div while the current tool's own state.columns/
+		// state.max never got updated, so the next open() saw a
+		// nonexistent column as still present and silently gave up
+		// instead of opening the new content.
+		$toolElement.off(Q.Pointer.fastclick, selector)
+		.on(Q.Pointer.fastclick, selector, function(){
 			var index = $(this).closest('.Q_columns_column').data(dataKey_index);
 			if (state.locked) return;
 			if (index > 0) {
 				tool.close(index);
 			}
-		}); // no need for key, it will be removed when tool element is removed
+		});
 
 		Q.onScroll.set(Q.debounce(function () {
 			if (state.$currentColumn) {
@@ -247,6 +264,13 @@ Q.Tool.define("Q/columns", function(options) {
 	 *  @param {Object} [options.title] override the title of the column
 	 *  @param {Object} [options.column] override the html of the column
 	 *  @param {Object} [options.url] a url to request the slots "title" and "column" from
+	 *  @param {Boolean} [options.replace] pass true to, if a column already exists at this
+	 *   index, update its title/column/controls content in place instead of closing it and
+	 *   animating in a brand new column. The existing column's DOM element, position and
+	 *   visibility are left untouched throughout — only its content is swapped once the new
+	 *   content (or the response from options.url) is ready — so there's no close/reopen
+	 *   flash or layout jump. Has no effect when no column currently exists at this index
+	 *   (behaves like a normal open in that case).
 	 *  @param {Object} [options.focusAfterActivate] pass true here to focus the first input after the column is activated
 	 *  @param {Boolean} [options.dontUpdateThemeColor] pass true here to prevent updating the window's theme color
 	 * @param {Number} index The index of the column to open
@@ -279,7 +303,7 @@ Q.Tool.define("Q/columns", function(options) {
 			return false;
 		}
 		
-		if (!internal && state.columns[index]) {
+		if (!internal && !o.replace && state.columns[index]) {
 			this.close(index, null, {animation: {duration: 0}}, true);
 		}
 		
@@ -453,7 +477,7 @@ Q.Tool.define("Q/columns", function(options) {
 
 		$div.attr('data-index', index).addClass('Q_column_'+index);
 		if (o.name) {
-			var n = Q.normalize(o.name, null, null, null, true);
+			var n = Q.normalize(o.name, '_', null, null, true);
 			$div.attr('data-name', o.name)
 				.addClass('Q_column_'+n);
 		}
@@ -566,7 +590,7 @@ Q.Tool.define("Q/columns", function(options) {
 					// check url before document location changed
 					var url = $div.attr('data-url');
 					$div.attr('data-title', document.title);
-					if (o.pagePushUrl && createdNewDiv && url && url !== location.href) {
+					if (o.pagePushUrl && (createdNewDiv || o.replace) && url && url !== location.href) {
 						Q.Page.push(url);
 					}
 					Q.Pointer.clearSelection();
@@ -657,9 +681,7 @@ Q.Tool.define("Q/columns", function(options) {
 			$div.data(dataKey_hide, hide);
 			
 			if (expandTop || expandBottom) {
-				var $parents = $(tool.element).parents();
-				$parents.addClass('Q_columns_containsExpanded');
-				$parents.not('body,html').siblings().addClass('Q_columns_siblingContainsExpanded');
+				addExpandedClasses(tool);
 			}
 
 			document.documentElement.setAttribute('data-q-columns-depth', state.columns.length);
@@ -693,50 +715,66 @@ Q.Tool.define("Q/columns", function(options) {
 				}
 				$mask = $('<div class="Q_columns_mask" />')
 				.appendTo($div);
-				$div.css('visibility', 'visible')
-				.addClass('Q_columns_opening')
-				.css(o.animation.css.hide)
-				.stop()
-				.animate(show, duration, function() {
-					if (o.textfill) {
-						$tc.plugin('Q/textfill', o.textfill);
+
+				if (o.replace && !createdNewDiv) {
+					// True in-place replace: this column already exists,
+					// is already visible and correctly positioned, and is
+					// staying at the same index -- so skip the hide->show
+					// CSS dance entirely (jumping to o.animation.css.hide
+					// and animating back to "show" would itself cause the
+					// very flash/jump this option exists to avoid). Content
+					// swaps in directly once the activation pipeline below
+					// finishes (see the o.url / Q.loadUrl handling above),
+					// and afterAnimation() still runs synchronously here so
+					// the pipe's "animation" slot completes normally.
+					$div.addClass('Q_columns_loading');
+					afterAnimation($cs, $sc, $ct);
+				} else {
+					$div.css('visibility', 'visible')
+					.addClass('Q_columns_opening')
+					.css(o.animation.css.hide)
+					.stop()
+					.animate(show, duration, function() {
+						if (o.textfill) {
+							$tc.plugin('Q/textfill', o.textfill);
+						}
+						setTimeout(function () {
+							$div.data(dataKey_opening, false);
+							afterAnimation($cs, $sc, $ct);
+						}, 0);
+					});
+					$div.addClass('Q_columns_loading');
+
+					if (!_suddenlyClosing && o.hideOverlappedColumns) {
+						$div.prev().addClass('Q_columns_overlapped');
 					}
+					$div.addClass('Q_columns_latest');
+					$div.prevAll('.Q_columns_column').removeClass('Q_columns_latest');
+
 					setTimeout(function () {
-						$div.data(dataKey_opening, false);
-						afterAnimation($cs, $sc, $ct);
+						if (Q.info.isMobile) {
+							$div.add($ct).css('width', '100%');
+						} else {
+							var width = 0;
+							var $toScroll = ($te.css('overflow') === 'visible')
+								? $te.parents()
+								: $te;
+							$toScroll.each(function () {
+								var $this = $(this);
+								if (o.animation.scrollDuration) {
+									$this.animate({
+										scrollLeft: this.scrollWidth
+									}, o.animation.scrollDuration);
+								} else {
+									this.scrollTo(this.scrollWidth, 0);
+								}
+								if ($this.css('overflow') !== 'visible') {
+									return false;
+								}
+							});
+						}
 					}, 0);
-				});
-				$div.addClass('Q_columns_loading');
-
-				if (!_suddenlyClosing && o.hideOverlappedColumns) {
-					$div.prev().addClass('Q_columns_overlapped');
 				}
-				$div.addClass('Q_columns_latest');
-				$div.prevAll('.Q_columns_column').removeClass('Q_columns_latest');
-
-				setTimeout(function () {
-					if (Q.info.isMobile) {
-						$div.add($ct).css('width', '100%');
-					} else {
-						var width = 0;
-						var $toScroll = ($te.css('overflow') === 'visible')
-							? $te.parents()
-							: $te;
-						$toScroll.each(function () {
-							var $this = $(this);
-							if (o.animation.scrollDuration) {
-								$this.animate({
-									scrollLeft: this.scrollWidth
-								}, o.animation.scrollDuration);
-							} else {
-								this.scrollTo(this.scrollWidth, 0);
-							}
-							if ($this.css('overflow') !== 'visible') {
-								return false;
-							}
-						});
-					}
-				}, 0);
 			}
 
 			function afterAnimation($cs, $sc, $ct){
@@ -887,9 +925,7 @@ Q.Tool.define("Q/columns", function(options) {
 		var expandTop = index > 0 && Q.info.isMobile && state.expandOnMobile && state.expandOnMobile.top;
 		var expandBottom = index > 0 && Q.info.isMobile && state.expandOnMobile && state.expandOnMobile.bottom;
 		if (state.max === 0 && (expandTop || expandBottom)) {
-			var $parents = $(tool.element).parents();
-			$parents.removeClass('Q_columns_containsExpanded');
-			$parents.siblings().removeClass('Q_columns_siblingContainsExpanded');
+			removeExpandedClasses(tool);
 		}
 		
 		_updateThemeColor(index, index-1, duration);
@@ -1068,6 +1104,13 @@ Q.Tool.define("Q/columns", function(options) {
 				$(this).removeClass('Q_columns_opening')
 					.removeClass('Q_columns_opened');
 			});
+			// open() puts these on ancestors/siblings outside the tool;
+			// close() clears them only when max===0. SPA navigations
+			// (Q.handle / loadUrl) tear the tool down without that path,
+			// so clear here or leftover classes corrupt the next page.
+			removeExpandedClasses(this);
+			document.documentElement.removeAttribute('data-q-columns-depth');
+			$('html').removeClass('Q_overflowHidden');
 		}
 	}
 }
@@ -1207,6 +1250,41 @@ function prepareColumns(tool) {
 	}
 }
 
+/**
+ * Add expandOnMobile side-effect classes on ancestors and siblings.
+ * @param {Q.Tool} tool
+ */
+function addExpandedClasses(tool) {
+	handleExpandedClasses(tool, true);
+}
+
+/**
+ * Remove expandOnMobile side-effect classes from ancestors and siblings.
+ * @param {Q.Tool} tool
+ */
+function removeExpandedClasses(tool) {
+	handleExpandedClasses(tool, false);
+}
+
+/**
+ * Add or remove expandOnMobile side-effect classes on ancestors
+ * and their siblings (outside the tool element).
+ * @param {Q.Tool} tool
+ * @param {Boolean} [add=false] if true, add classes; otherwise remove
+ */
+function handleExpandedClasses(tool, add) {
+	var containsClass = 'Q_columns_containsExpanded';
+	var siblingClass = 'Q_columns_siblingContainsExpanded';
+	var $parents = $(tool.element).parents();
+	if (add) {
+		$parents.addClass(containsClass);
+		$parents.not('body,html').siblings().addClass(siblingClass);
+	} else {
+		$parents.removeClass(containsClass);
+		$parents.siblings().removeClass(siblingClass);
+	}
+}
+
 function _topZ() {
 	var topZ = 0;
 	$('body').children().each(function () {
@@ -1259,6 +1337,26 @@ Q.invoke.handlers.unshift(function (options, methods) {
 		node = node.parentNode;
 	}
 	if (columns) {
+		var targetIndex = index + 1;
+		if (options.replace) {
+			// Update the column already at targetIndex (e.g. a clip's own
+			// detail column) in place instead of closing it and animating
+			// in a new one -- see open()'s own "replace" option doc
+			// comment. Only close anything deeper than that target (stale
+			// columns from whatever was open past it), never the target
+			// column itself.
+			columns.close({min: targetIndex + 1}, null, {animation: {duration: 0}});
+			columns.open(Q.extend({}, options, {
+				replace: true,
+				column: options.content,
+				onActivate: options.onActivate || function () {}
+			}), targetIndex);
+			var maxReplace = columns.max();
+			methods.close = function (options) {
+				columns.close(maxReplace, function () { }, options);
+			};
+			return false;
+		}
 		var closed = columns.close({min: index+1}, null, {animation: {duration: 0}});
 		columns.push(Q.extend({}, options, {
 			animation: closed ? { scrollDuration: 0 } : {},
