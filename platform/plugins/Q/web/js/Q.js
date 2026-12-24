@@ -9231,10 +9231,14 @@ Q.removeElement = function _Q_removeElement(element, removeTools) {
 	if (removeTools) {
 		Q.Tool.remove(element);
 	}
-	if (element.tagName === 'LINK' && element.href) {
-		// unlike scripts, when we yank the css, it should be marked as removed
-		var href2 = element.href.split('?')[0];
-		delete Q.addStylesheet.loaded[href2];
+	var stylesheetHref = (element.tagName === 'LINK' && element.href)
+		|| (element.tagName === 'STYLE' && element.getAttribute('data-href'));
+	if (stylesheetHref) {
+		// unlike scripts, when we yank the css, it should be marked as removed.
+		// This includes stylesheets the server inlined as <style data-href>:
+		// otherwise Q.addStylesheet() thinks they're still there, and never
+		// adds them again when the user navigates back to a page needing them.
+		delete Q.addStylesheet.loaded[stylesheetHref.split('?')[0]];
 	}
 	for (var i=0, l=_layoutElements.length; i<l; ++i) {
 		var p = _layoutElements[i];
@@ -12531,7 +12535,6 @@ Q.loadUrl = function _Q_loadUrl(url, options) {
 									}
 								}
 								if (!found) {
-									Q.addStylesheet.loaded[e.href] = false;
 									Q.loadUrl.elementsToRemove[tag].push(e);
 								}
 							}
