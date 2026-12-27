@@ -11,7 +11,8 @@
  * @constructor
  * @param {Object} [options] , object for an options
  * @param {Number|Element} [options.maxWidth=1000] maxWidth The input won't get larger than this number or element
- * @param {Number} [options.minWidth=0] minWidth The input won't get smaller than this
+ * @param {Number} [options.minWidth=0] minWidth A text input won't get smaller than this,
+ * unless its container is narrower. Textareas ignore it.
  * @param {Number} [options.minHeight=0] minHeight The textarea won't get smaller than this
  * @param {Number} [options.comfortZone=10] How many pixels of padding to allocate for typing ahead
  * @param {Q.Event} [options.onResize] Triggered during a size change, its "this" object is the jQuery selector of the plugin. If used with a text input, the first parameter is the new width.
@@ -33,10 +34,8 @@ function _Q_autogrow(o) {
 
 	this.filter('textarea').each(function (i) {
 		var $t = $(this), t = this;
-		var minWidth = _capMinWidth($t, o);
 
 		$t.addClass('Q_autogrow_resizing');
-		_applyTextareaMinWidth($t, minWidth);
 		var $p = _surroundPlaceholders.call($t);
 
 		++p.count;
@@ -48,19 +47,11 @@ function _Q_autogrow(o) {
 		}
 		var c = $c[0];
 		
-		var visible = $t.is(":visible");
-		if (visible) {
-			$t.hide();
-			var styleWidth = $t[0].style.width;
-			var parsedWidth = styleWidth ? parseFloat(styleWidth) : 0;
-			if (styleWidth && styleWidth.indexOf('%') < 0 && parsedWidth >= minWidth) {
-				$c.width(styleWidth);
-			} else if (minWidth) {
-				$c.css('min-width', minWidth + 'px');
-			}
-			$t.show();
+		// a textarea wraps, so its width is left to the page's layout
+		var styleWidth = t.style.width;
+		if ($t.is(":visible") && styleWidth && styleWidth.indexOf('%') < 0) {
+			$c.width(styleWidth);
 		}
-		_applyTextareaMinWidth($t, minWidth);
 
 		$t.on('focus', function(){
 			t.startUpdating();
@@ -75,7 +66,6 @@ function _Q_autogrow(o) {
 				// it was probably removed
 				return;
 			}
-			_applyTextareaMinWidth($t, minWidth);
 			var minHeight = $t.state('Q/autogrow').minHeight || 0;
 			t.style.height = '0px';
 			var tH = t.scrollHeight;
@@ -87,8 +77,8 @@ function _Q_autogrow(o) {
 			if (prevH && prevH != tH) {
 				var $sp = $(c.scrollingParent());
 				var st = $sp.scrollTop();
-				if (tH > prevH
-				|| st < $sp[0].scrollHeight - $sp[0].clientHeight) {
+				if ($sp[0] && (tH > prevH
+				|| st < $sp[0].scrollHeight - $sp[0].clientHeight)) {
 					$sp.scrollTop(st + tH - prevH);
 				}
 			}
@@ -147,11 +137,17 @@ function _Q_autogrow(o) {
 			var newWidth = Math.max(testerWidth + o.comfortZone, minWidth);
 			var currentWidth = input.outerWidth(true);
 			var maxWidth = _resolveMaxWidth($t, o);
+			var available = _availableWidth(input);
+			if (available > 0) {
+				maxWidth = maxWidth ? Math.min(maxWidth, available) : available;
+			}
+			var atLeast = minWidth;
 			if (maxWidth) {
 				newWidth = Math.min(newWidth, maxWidth);
+				atLeast = Math.min(atLeast, maxWidth);
 			}
 			var isValidWidthChange = (
-				(newWidth < currentWidth && newWidth >= minWidth) || (newWidth > minWidth)
+				(newWidth < currentWidth && newWidth >= atLeast) || (newWidth > atLeast)
 			);
 
 			var $container = input.parent('.Q_placeholders_container');
@@ -159,8 +155,8 @@ function _Q_autogrow(o) {
 			if (isValidWidthChange) {
 				input.add($container).width(newWidth);
 				Q.handle(o.onResize, $t, [newWidth]);
-			} else if (input.width() < minWidth) {
-				input.add($container).width(minWidth);
+			} else if (input.width() < atLeast) {
+				input.add($container).width(atLeast);
 			}
 			$container.css({
 				width: input.css('width'),
@@ -241,33 +237,33 @@ function _resolveMaxWidth($t, o) {
 		: maxWidth;
 }
 
-function _capMinWidth($t, o) {
-	var minWidth = _resolveMinWidth($t, o);
-	var maxWidth = _resolveMaxWidth($t, o);
-	if (maxWidth) {
-		minWidth = Math.min(minWidth, maxWidth);
-	}
-	return minWidth;
-}
-
 /**
- * Apply placeholder-based min-width to textarea and its placeholders container.
+ * Width there is for a field: that of the nearest ancestor whose own width
+ * doesn't depend on its contents, less the field's padding, border and margin.
  */
-function _applyTextareaMinWidth($t, minWidth) {
-	if (!minWidth) {
-		return;
-	}
-	var $container = $t.closest('.Q_placeholders_container');
-	var css = { 'min-width': minWidth + 'px' };
-	$t.css(css);
-	if ($container.length) {
-		$container.css(css);
-		var w = parseFloat($container[0].style.width);
-		if ($container[0].style.width && $container[0].style.width.indexOf('%') < 0
-		&& w > 0 && w < minWidth) {
-			$container.css('width', minWidth + 'px');
+function _availableWidth($field) {
+	var el = $field[0].parentElement;
+	while (el && el !== document.body) {
+		var cs = getComputedStyle(el);
+		var ps = el.parentElement && getComputedStyle(el.parentElement);
+		var shrinks = cs.display.indexOf('inline') === 0 || cs.display === 'contents'
+			|| cs.float !== 'none' || cs.position === 'absolute'
+			|| cs.position === 'fixed' || (ps && /flex|grid/.test(ps.display));
+		if (!shrinks) {
+			break;
 		}
+		el = el.parentElement;
 	}
+	if (!el) {
+		return 0;
+	}
+	// Q/placeholders moves the field's margin onto a wrapper
+	var $box = $field.parent('.Q_placeholders_container');
+	if (!$box.length) {
+		$box = $field;
+	}
+	return $(el).width() - ($field.outerWidth() - $field.width())
+		- ($box.outerWidth(true) - $box.outerWidth());
 }
 
 function _surroundPlaceholders() {
@@ -280,10 +276,7 @@ function _surroundPlaceholders() {
 	var h = $placeholder[0].style.height;
 	$placeholder[0].style.height = 'auto';
 	var $t = $(this);
-	var state = $t.state('Q/autogrow') || {};
-	var minWidth = _capMinWidth($t, state);
-	_applyTextareaMinWidth($t, minWidth);
-	// Force layout after min-width / height:auto before measuring placeholder.
+	// Force layout after height:auto before measuring placeholder.
 	void $placeholder[0].offsetHeight;
 	$t.add($container).css('min-height', $placeholder.outerHeight() + 'px');
 	$placeholder[0].style.height = h;
