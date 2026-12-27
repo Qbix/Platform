@@ -3105,6 +3105,12 @@ abstract class Db_Query extends Db_Expression
 			}
 			if (++$nt['count'] === 1) {
 				$pdo->beginTransaction();
+				if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+					// A deferred transaction which reads and then writes fails at once
+					// with "database is locked" if someone else wrote in between.
+					// Take the write lock up front, so that it waits its turn instead.
+					$pdo->exec('ROLLBACK; BEGIN IMMEDIATE');
+				}
 			}
 		} elseif (!empty($query->clauses["ROLLBACK"])) {
 			$pdo->rollBack();

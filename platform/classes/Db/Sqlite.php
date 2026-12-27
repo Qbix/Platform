@@ -132,6 +132,11 @@ class Db_Sqlite implements Db_Interface
 		// SQLite pragmas
 		$this->pdo->exec('PRAGMA journal_mode = WAL');
 		$this->pdo->exec('PRAGMA foreign_keys = ON');
+		// MySQL functions that some plugins use in Db_Expression
+		if (method_exists($this->pdo, 'sqliteCreateFunction')) {
+			$this->pdo->sqliteCreateFunction('FROM_UNIXTIME', array(__CLASS__, 'sql_from_unixtime'), 1);
+			$this->pdo->sqliteCreateFunction('IF', array(__CLASS__, 'sql_if'), 3);
+		}
 
 		if (class_exists('Q')) {
 			Q::event('Db/reallyConnect', array(
@@ -626,9 +631,23 @@ class Db_Sqlite implements Db_Interface
 		return date('Y-m-d H:i:s', $timestamp);
 	}
 
+	/**
+	 * Returns a unix timestamp, like the other adapters do.
+	 * Callers do arithmetic on it, or pass it to toDateTime().
+	 */
 	function getCurrentTimestamp()
 	{
-		return date('Y-m-d H:i:s');
+		return time();
+	}
+
+	static function sql_from_unixtime($timestamp)
+	{
+		return $timestamp === null ? null : date('Y-m-d H:i:s', (int)$timestamp);
+	}
+
+	static function sql_if($condition, $then, $otherwise)
+	{
+		return $condition ? $then : $otherwise;
 	}
 
 	function scriptToQueries($script)
