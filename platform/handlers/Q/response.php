@@ -205,7 +205,6 @@ EOT;
 		return; // If already set a redirect header, simply return -- no reason to output all this HTML
 	}
 
-	static $added_Q_init = false;
 	
 	if (Q_Request::isEmbed()) {
 		// $headers = headers_list();
@@ -224,12 +223,12 @@ EOT;
 Q.ServiceWorker.start($cookieJarId);", '@end');	
 	}
 
-	if (!$added_Q_init) {
+	if (empty(Q_Request::$once['Q/response:added_Q_init'])) {
 		Q_Response::addScriptLine("
 // Now, initialize Q
 Q.init();
 ", '@end');
-		$added_Q_init = true;
+		Q_Request::$once['Q/response:added_Q_init'] = true;
 	}
 
 	// Get all the usual slots for a webpage
