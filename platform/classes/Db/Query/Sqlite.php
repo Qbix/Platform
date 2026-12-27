@@ -255,22 +255,18 @@ class Db_Query_Sqlite extends Db_Query implements Db_Query_Interface
 		$sql = preg_replace('/\bRAND\s*\(\s*\)/i', 'RANDOM()', $sql);
 		// IF(cond,a,b) → IIF(cond,a,b)
 		$sql = preg_replace('/\bIF\s*\(/i', 'IIF(', $sql);
-		// 'value' - INTERVAL N SECOND → datetime('value', '-N seconds')
-		// 'value' + INTERVAL N SECOND → datetime('value', '+N seconds')
+		// x + INTERVAL N unit → datetime(x, '+N units'), where x is
+		// a quoted datetime, a column or CURRENT_TIMESTAMP
 		$sql = preg_replace_callback(
-			"/('[\d\- :]+')\\s*([+-])\\s*INTERVAL\\s+(\\d+)\\s+SECOND/i",
+			"/('[\d\- :]+'|\b\w+)\\s*([+-])\\s*INTERVAL\\s+(\\d+)\\s+(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)\\b/i",
 			function ($m) {
-				$sign = ($m[2] === '-') ? '-' : '+';
-				return "datetime({$m[1]}, '{$sign}{$m[3]} seconds')";
-			},
-			$sql
-		);
-		// column - INTERVAL N SECOND → datetime(column, '-N seconds')
-		$sql = preg_replace_callback(
-			'/(\w+)\s*([+-])\s*INTERVAL\s+(\d+)\s+SECOND/i',
-			function ($m) {
-				$sign = ($m[2] === '-') ? '-' : '+';
-				return "datetime({$m[1]}, '{$sign}{$m[3]} seconds')";
+				$n = (int)$m[3];
+				$unit = strtolower($m[4]);
+				if ($unit === 'week') {
+					$n *= 7;
+					$unit = 'day';
+				}
+				return "datetime({$m[1]}, '{$m[2]}{$n} {$unit}s')";
 			},
 			$sql
 		);
