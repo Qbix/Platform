@@ -61,6 +61,7 @@
     min-height: 50px;
     user-select: none;
     position: relative;
+    z-index: 2;
 }
 
 html.Q_ios.Q_standalone .Q_columns_title {
