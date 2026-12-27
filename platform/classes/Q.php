@@ -220,16 +220,18 @@ class Q
 		return $result - self::millisecondsStarted();
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $millisecondsStarted_microtime_start = null;
+
 	/**
 	 * The microtime when the script first started executing
 	 */
 	static function millisecondsStarted()
 	{
-		static $microtime_start = null;
-		if (!isset($microtime_start)) {
-			$microtime_start = microtime(true)*1000;
+		if (!isset(self::$millisecondsStarted_microtime_start)) {
+			self::$millisecondsStarted_microtime_start = microtime(true)*1000;
 		}
-		return $microtime_start;
+		return self::$millisecondsStarted_microtime_start;
 	}
 
 	/**

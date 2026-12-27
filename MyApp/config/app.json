@@ -25,6 +25,7 @@
 		},
 		"routes": {
 			"facebook/:action": {"module": "MyApp", "facebook": 1},
+			":module/:action": {},
 			":action": {"module": "MyApp", "": "MyApp/moduleCanHandle"},
 			"": {"module": "MyApp", "action": "welcome"}
 		},

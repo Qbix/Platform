@@ -97,6 +97,9 @@ class Q_Dispatcher
 		throw new Q_Exception_DispatcherErrors();
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $result_result = null;
+
 	/**
 	 * Used to get/set the result of the dispatching
 	 * @method result
@@ -106,13 +109,12 @@ class Q_Dispatcher
 	 */
 	static function result($new_result = null, $overwrite = false)
 	{
-		static $result = null;
 		if (isset($new_result)) {
-			if (!isset($result) or $overwrite === true) {
-				$result = $new_result;
+			if (!isset(self::$result_result) or $overwrite === true) {
+				self::$result_result = $new_result;
 			}
 		}
-		return $result;
+		return self::$result_result;
 	}
 	
 	/**

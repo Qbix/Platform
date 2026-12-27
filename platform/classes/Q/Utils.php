@@ -257,8 +257,14 @@ class Q_Utils
 	static function memoryLimit()
 	{
 		$val = trim(ini_get('memory_limit'));
+		if ($val === '' or (int)$val < 0) {
+			return PHP_INT_MAX; // -1 (or empty) means no limit
+		}
 		$last = strtolower($val[strlen($val)-1]);
-		$val = substr($val, 0, -1);
+		if (!ctype_digit($last)) {
+			$val = substr($val, 0, -1);
+		}
+		$val = (int)$val;
 		switch($last) {
 			// The 'G' modifier is available since PHP 5.1.0
 			case 'g':

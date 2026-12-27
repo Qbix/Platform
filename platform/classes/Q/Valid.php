@@ -280,7 +280,7 @@ class Q_Valid
 			return false;
 		}
 		$duration = time() - $timestamp;
-		$max = Q_Config::get('Q', 'expirations', $durationsKey, 600);		
+		$max = Q_Config::get('Q', 'expirations', $durationKey, 600);
 		if ($duration > $max) {
 			if ($throwIfExpired) {
 				throw new Q_Exception_Expired(compact('duration'));

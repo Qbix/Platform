@@ -836,17 +836,13 @@ abstract class Db_Query extends Db_Expression
 				? $this->db->prefix
 				: '';
 		}
-		$repres = $this->build();
-		$keys = array_keys($this->parameters);
-		usort($keys, [get_called_class(), 'replaceKeysCompare']);
-		// Where the next '?' search may start. Without it, a value that itself
-		// contains '?' was rescanned, and the following parameter got spliced
-		// into the middle of that value's string literal:
-		//   SELECT ? AS a, ? AS b  with ['what? really','second']
-		//   -> SELECT 'what'second' really' AS a, ? AS b
-		$questionOffset = 0;
-		foreach ($keys as $key) {
-			$value = $this->parameters[$key];
+		// Replacements such as {{prefix}} belong to the statement's own text, so
+		// they are applied before any value goes in: a value that happens to
+		// contain "{{prefix}}" stays exactly as it was given.
+		$repres = $this->applyReplacements($this->build());
+		$named = array();
+		$positional = array();
+		foreach ($this->parameters as $key => $value) {
 			if (!isset($value)) {
 				$value2 = "NULL";
 			} else if ($value instanceof Db_Expression or !empty($this->dontQuote[$key])) {
@@ -855,30 +851,32 @@ abstract class Db_Query extends Db_Expression
 				$value2 = $this->reallyConnect()->quote($value);
 			}
 			if (is_numeric($key) and intval($key) == $key) {
-				// replace one of the question marks, never re-scanning text we
-				// have already substituted in
-				if (false !== ($pos = strpos($repres, '?', $questionOffset))) {
-					$v = (string)$value2;
-					$repres = substr($repres, 0, $pos) . $v . substr($repres, $pos+1);
-					$questionOffset = $pos + strlen($v);
-				}
+				$positional[intval($key)] = (string)$value2;
 			} else {
-				// Replace EVERY occurrence of :key, but only where the name ends
-				// there -- the negative lookahead stops :p1 from matching inside
-				// :p10. The previous code replaced just the first occurrence to
-				// dodge that collision, which meant a parameter used twice in one
-				// statement left the second :key unsubstituted (invalid SQL), and
-				// still mis-substituted when :p10 appeared before :p1.
-				$repres = preg_replace(
-					'/:' . preg_quote($key, '/') . '(?![A-Za-z0-9_])/',
-					// the value is already quoted/escaped above; protect $ and \\
-					// from preg_replace's backreference syntax
-					str_replace(array('\\', '$'), array('\\\\', '\\$'), (string)$value2),
-					$repres
-				);
+				$named[(string)$key] = (string)$value2;
 			}
 		}
-		$repres = $this->applyReplacements($repres);
+		ksort($positional);
+		$positional = array_values($positional);
+		// One pass over the statement's text: every :name and every ? is filled
+		// where it stands, and what has been filled in is never read again.
+		// Substituting parameter by parameter re-read earlier values, so a value
+		// containing ":name" or "?" had another parameter spliced into it, which
+		// broke out of its quotes (an injection whenever the other parameter's
+		// value is controlled by someone). :name must end at a non-word
+		// character, so :p1 never matches inside :p10; a name with no parameter,
+		// and a ? with no value left, stay as they are.
+		$next = 0;
+		$repres = preg_replace_callback(
+			'/:([A-Za-z0-9_]+)|\?/',
+			function ($m) use ($named, $positional, &$next) {
+				if ($m[0] === '?') {
+					return $next < count($positional) ? $positional[$next++] : '?';
+				}
+				return array_key_exists($m[1], $named) ? $named[$m[1]] : $m[0];
+			},
+			$repres
+		);
 		if (isset($callback)) {
 			$args = array($repres);
 			Q::call($callback, $args);

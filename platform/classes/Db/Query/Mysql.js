@@ -1153,7 +1153,19 @@ var Query_Mysql = function(mysql, type, clauses, parameters, table) {
 		var keys = Object.keys(mq.parameters);
 		keys.sort(replaceKeysCompare);
 		function makeSQL(connection) {
-			var k, key, value, value2, values3 = {};
+			var k, key, value, value2, named = {}, positional = [];
+			if (callback)
+				Q.extend(mq.replacements, {
+					'{{prefix}}': mq.db.prefix(), 
+					'{{dbname}}': mq.db.dbname()
+				});
+			// Replacements such as {{prefix}} belong to the statement's own text,
+			// so they are applied before any value goes in: a value that happens
+			// to contain "{{prefix}}" stays exactly as it was given.
+			var sql = repres;
+			for (k in mq.replacements) {
+				sql = sql.replace(new RegExp(k, 'g'), mq.replacements[k]);
+			}
 			for (k in keys) {
 				key = keys[k];
 				value = mq.parameters[key];
@@ -1170,36 +1182,28 @@ var Query_Mysql = function(mysql, type, clauses, parameters, table) {
 					value2 = connection.escape(value);
 				}
 				if (Q.isInteger(key)) {
-					values3[key] = value2;
+					positional[parseInt(key, 10)] = String(value2);
 				} else {
-					// Replace EVERY occurrence of :key, but only where the name
-					// ends there, so :p1 does not match inside :p10. Replacing
-					// just the first left a parameter used twice in one
-					// statement with an unsubstituted :key.
-					repres = repres.replace(
-						new RegExp(':' + key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-							+ '(?![A-Za-z0-9_])', 'g'),
-						function () { return value2; }   // function form: no $& expansion
-					);
+					named[key] = String(value2);
 				}
 			}
-			var i = 0;
-			if (!Q.isEmpty(values3)) {
-				repres = repres.replace( /\?/g, function() {
-					var v = values3[i++];
-					// leave an unfilled ? alone rather than logging the SQL,
-					// which would put bound values into stdout
-					return v !== undefined ? v : '?';
-				});
-			}
-			if (callback)
-				Q.extend(mq.replacements, {
-					'{{prefix}}': mq.db.prefix(), 
-					'{{dbname}}': mq.db.dbname()
-				});
-			for (k in mq.replacements) {
-				repres = repres.replace(new RegExp(k, 'g'), mq.replacements[k]);
-			}
+			positional = positional.filter(function (v) { return v !== undefined; });
+			// One pass over the statement's text: every :name and every ? is
+			// filled where it stands, and what has been filled in is never read
+			// again. Substituting parameter by parameter re-read earlier values,
+			// so a value containing ":name" or "?" had another parameter spliced
+			// into it, which broke out of its quotes (an injection whenever the
+			// other value is controlled by someone). :name must end at a non-word
+			// character, so :p1 never matches inside :p10; a name with no
+			// parameter, and a ? with no value left, stay as they are (an
+			// unfilled ? is not logged with the SQL, which would print values).
+			var next = 0;
+			repres = sql.replace(/:([A-Za-z0-9_]+)|\?/g, function (m, name) {
+				if (m === '?') {
+					return next < positional.length ? positional[next++] : '?';
+				}
+				return Object.prototype.hasOwnProperty.call(named, name) ? named[name] : m;
+			});
 			if (callback) {
 				callback.call(mq, repres, connection);
 			}

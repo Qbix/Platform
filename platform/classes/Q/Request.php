@@ -95,6 +95,12 @@ class Q_Request
 	 */
 	static function isInternal()
 	{
+		// Qbix Server runs web requests under the CLI SAPI
+		if (class_exists('Q_WebServer_State', false)
+		and !empty($_SERVER['REQUEST_METHOD'])
+		and !empty($_SERVER['REMOTE_ADDR'])) {
+			return false;
+		}
 		if (defined('STDIN')
 		or php_sapi_name() === 'cli'
 		or array_key_exists('SHELL', $_ENV)
@@ -874,6 +880,9 @@ class Q_Request
 		return null;
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isEmbed_result = null;
+
 	/**
 	 * Use this to determine whether or not the request is being made
 	 * to fill a frame or iframe.
@@ -883,24 +892,26 @@ class Q_Request
 	 */
 	static function isEmbed()
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isEmbed_result)) {
+			return self::$isEmbed_result;
 		}
 		/**
 		 * @event Q/request/isEmbed {before}
 		 * @return {string}
 		 */
-		$result = Q::event('Q/request/isEmbed', array(), 'before');
-		if (isset($result)) {
-			return $result;
+		self::$isEmbed_result = Q::event('Q/request/isEmbed', array(), 'before');
+		if (isset(self::$isEmbed_result)) {
+			return self::$isEmbed_result;
 		}
-		$result = (Q::$controller === 'Q_EmbedController')
+		self::$isEmbed_result = (Q::$controller === 'Q_EmbedController')
 			|| Q_Request::special('embed', false);
-		return $result;
+		return self::$isEmbed_result;
 	}
 	
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isAjax_result = null;
+
 	/**
 	 * Use this to determine whether or not it the client expects
 	 * JSON in the response, or this is an "AJAX" request
@@ -910,23 +921,22 @@ class Q_Request
 	 */
 	static function isAjax()
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isAjax_result)) {
+			return self::$isAjax_result;
 		}
 		/**
 		 * @event Q/request/isAjax {before}
 		 * @return {string}
 		 */
-		$result = Q::event('Q/request/isAjax', array(), 'before');
-		if (isset($result)) {
-			return $result;
+		self::$isAjax_result = Q::event('Q/request/isAjax', array(), 'before');
+		if (isset(self::$isAjax_result)) {
+			return self::$isAjax_result;
 		}
-		$result = Q_Request::special('ajax', false);
-		if ($result === false) {
-			$result = self::expectsJSON();
+		self::$isAjax_result = Q_Request::special('ajax', false);
+		if (self::$isAjax_result === false) {
+			self::$isAjax_result = self::expectsJSON();
 		}
-		return $result;
+		return self::$isAjax_result;
 	}
 
 	/**
@@ -1020,6 +1030,9 @@ class Q_Request
 		return true;
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $shouldLoadExtras_result = null;
+
 	/**
 	 * Use this to determine whether or not we have a request to also "loadExtras".
 	 * which may be expecting responseExtras or sessionExtras.
@@ -1037,17 +1050,16 @@ class Q_Request
 	 */
 	static function shouldLoadExtras($type = null)
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$shouldLoadExtras_result)) {
+			return self::$shouldLoadExtras_result;
 		}
 		/**
 		 * @event Q/request/shouldLoadExtras {before}
 		 * @return {string}
 		 */
-		$result = Q::event('Q/request/shouldLoadExtras', array(), 'before');
-		if (isset($result)) {
-			return $result;
+		self::$shouldLoadExtras_result = Q::event('Q/request/shouldLoadExtras', array(), 'before');
+		if (isset(self::$shouldLoadExtras_result)) {
+			return self::$shouldLoadExtras_result;
 		}
 		$loadExtras = Q_Request::special('loadExtras', false);
 		if ($loadExtras && $type === 'response') {
@@ -1078,6 +1090,9 @@ class Q_Request
 		return true;
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isMobile_result = null;
+
 	/**
 	 * Detects whether the request is coming from a mobile browser
 	 * @method isMobile
@@ -1088,17 +1103,16 @@ class Q_Request
 	 */
 	static function isMobile($ignoreCookie = false)
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isMobile_result)) {
+			return self::$isMobile_result;
 		}
 		/**
 		 * @event Q/request/isMobile {before}
 		 * @return {boolean}
 		 */
-		$result = Q::event('Q/request/isMobile', array(), 'before');
-		if (isset($result)) {
-			return $result;
+		self::$isMobile_result = Q::event('Q/request/isMobile', array(), 'before');
+		if (isset(self::$isMobile_result)) {
+			return self::$isMobile_result;
 		}
 		if (empty($ignoreCookie)) {
 			$form = Q_Request::special('formFactor');
@@ -1109,6 +1123,9 @@ class Q_Request
 		return (Q_Request::isTouchscreen() and !Q_Request::isTablet());
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isTablet_result = null;
+
 	/**
 	 * Detects whether the request is coming from a tablet browser
 	 * @method isTablet
@@ -1119,17 +1136,16 @@ class Q_Request
 	 */
 	static function isTablet($ignoreCookie = false)
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isTablet_result)) {
+			return self::$isTablet_result;
 		}
 		/**
 		 * @event Q/request/isTablet {before}
 		 * @return {boolean}
 		 */
-		$result = Q::event('Q/request/isTablet', array(), 'before');
-		if (isset($result)) {
-			return $result;
+		self::$isTablet_result = Q::event('Q/request/isTablet', array(), 'before');
+		if (isset(self::$isTablet_result)) {
+			return self::$isTablet_result;
 		}
 		if (empty($ignoreCookie)) {
 			$form = Q_Request::special('formFactor');
@@ -1170,6 +1186,9 @@ class Q_Request
 			? true: false;
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isIE_result = null;
+
 	/**
 	 * Detects whether the request is coming from an Internet Explorer browser
 	 * @method isIE
@@ -1182,9 +1201,8 @@ class Q_Request
 	 */
 	static function isIE($min_version = 0, $max_version = 100)
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isIE_result)) {
+			return self::$isIE_result;
 		}
 		if (!isset($_SERVER['HTTP_USER_AGENT'])) {
 			return null;
@@ -1201,9 +1219,9 @@ class Q_Request
 			}
 		}
 		if ($version) {
-			$result = ($version >= $min_version && $version <= $max_version);
+			self::$isIE_result = ($version >= $min_version && $version <= $max_version);
 		}
-		return $result;
+		return self::$isIE_result;
 	}
 	
 	/**
@@ -1225,6 +1243,9 @@ class Q_Request
 		return !!preg_match('/Android\s+([0-9\.]+)/i', $useragent);
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isWebView_result = null;
+
 	/**
 	 * Detects whether the request is coming from a WebView on a mobile browser
 	 * @method isWebView
@@ -1233,17 +1254,16 @@ class Q_Request
 	 */
 	static function isWebView()
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isWebView_result)) {
+			return self::$isWebView_result;
 		}
 		/**
 		 * @event Q/request/isWebView {before}
 		 * @return {boolean}
 		 */
-		$result = Q::event('Q/request/isWebView', array(), 'before');
-		if (isset($result)) {
-			return $result;
+		self::$isWebView_result = Q::event('Q/request/isWebView', array(), 'before');
+		if (isset(self::$isWebView_result)) {
+			return self::$isWebView_result;
 		}
 		$webview = Q_Request::special('webview');
 		if (isset($webview)) {
@@ -1261,6 +1281,9 @@ class Q_Request
 		return false;
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $isCordova_result = null;
+
 	/**
 	 * Detects whether the request is coming from a WebView enabled with Cordova
 	 * @method isCordova
@@ -1269,9 +1292,8 @@ class Q_Request
 	 */
 	static function isCordova()
 	{
-		static $result;
-		if (isset($result)) {
-			return $result;
+		if (isset(self::$isCordova_result)) {
+			return self::$isCordova_result;
 		}
 		if (!isset($_SERVER['HTTP_USER_AGENT'])) {
 			return null;
@@ -1547,6 +1569,9 @@ class Q_Request
 		return self::special('udid');
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $method_result = null;
+
 	/**
 	 * Use this to determine what method to treat the request as.
 	 * @method method
@@ -1560,15 +1585,14 @@ class Q_Request
 		if (isset(self::$method_override)) {
 			return self::$method_override;
 		}
-		static $result;
-		if (!isset($result)) {
+		if (!isset(self::$method_result)) {
 			/**
 			 * @event Q/request/method {before}
 			 * @return {string}
 			 */
-			$result = Q::event('Q/request/method', array(), 'before');
-			if ($result) {
-				return $result;
+			self::$method_result = Q::event('Q/request/method', array(), 'before');
+			if (self::$method_result) {
+				return self::$method_result;
 			}
 		}
 		$method = Q::ifset($_SERVER, 'REQUEST_METHOD', null);
@@ -1819,6 +1843,9 @@ class Q_Request
 		return Q::take($info, $fields);
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $handleInput_called = false;
+
 	/**
 	 * Automatically called from Q_Dispatcher to handle input
 	 * such as JSON payloads to be merged into $_REQUEST array.
@@ -1827,11 +1854,10 @@ class Q_Request
 	 */
 	static function handleInput()
 	{
-		static $called = false;
-		if ($called) {
+		if (self::$handleInput_called) {
 			return;
 		}
-		$called = true;
+		self::$handleInput_called = true;
 		$contentType = Q::ifset($_SERVER, 'CONTENT_TYPE', null);
 		if ($contentType
 		&& strpos($contentType, 'application/json') !== false) {
@@ -1848,17 +1874,19 @@ class Q_Request
 		}
 	}
 	
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $browscap_result = null;
+
 	/**
 	 * Get access to more browser capabilities
 	 * @return {Q_Browscap}
 	 */
 	static function browscap()
 	{
-		static $result = null;
-		if (!isset($result)) {
-			$result = new Q_Browscap(Q_FILES_DIR.DS.'Q'.DS.'Browscap'.DS.'cache');
+		if (!isset(self::$browscap_result)) {
+			self::$browscap_result = new Q_Browscap(Q_FILES_DIR.DS.'Q'.DS.'Browscap'.DS.'cache');
 		}
-		return $result;
+		return self::$browscap_result;
 	}
 	
 	/**
@@ -2081,6 +2109,12 @@ class Q_Request
 	 * @type string
 	 */
 	static protected $requested_without_port = null;
+	/**
+	 * Flags that handlers set once per request. Persistent servers reset it.
+	 * @property $once
+	 * @type array
+	 */
+	static $once = array();
 	/**
 	 * @property $slotNames_override
 	 * @static

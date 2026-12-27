@@ -790,7 +790,7 @@ class Q_Session
 			}
 
 			// don't save sessions when running from command-line (cli)
-			if(php_sapi_name() == 'cli') {
+			if(php_sapi_name() == 'cli' and Q_Request::isInternal()) {
 				return true;
 			}
 
@@ -1200,60 +1200,62 @@ class Q_Session
 		throw new Q_Exception_FailedValidation(@compact('message', 'field'), 'Q.nonce');
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $processDbInfo_db_info = null;
+
 	static function processDbInfo()
 	{
-		static $db_info = null;
 
-		if ($db_info) {
-			return $db_info;
+		if (self::$processDbInfo_db_info) {
+			return self::$processDbInfo_db_info;
 		}
-		if (!$db_info) {
-			$db_info = Q_Config::get('Q', 'session', 'db', null);
+		if (!self::$processDbInfo_db_info) {
+			self::$processDbInfo_db_info = Q_Config::get('Q', 'session', 'db', null);
 		}
-		if (!$db_info) {
+		if (!self::$processDbInfo_db_info) {
 			return null;
 		}
 
-		$session_db_connection = isset($db_info['connection']) ? $db_info['connection'] : null;
+		$session_db_connection = isset(self::$processDbInfo_db_info['connection']) ? self::$processDbInfo_db_info['connection'] : null;
 
 		// use the DB for session
-		$session_db_data_field = isset($db_info['dataField']) ? $db_info['dataField'] : null;
+		$session_db_data_field = isset(self::$processDbInfo_db_info['dataField']) ? self::$processDbInfo_db_info['dataField'] : null;
 		if (empty($session_db_data_field)) {
 			throw new Q_Exception_WrongType(array(
 				'field' => 'session_db_data_field',
 				'type' => 'string'
 			));
 		}
-		$session_db_content_field = isset($db_info['contentField']) ? $db_info['contentField'] : null;
+		$session_db_content_field = isset(self::$processDbInfo_db_info['contentField']) ? self::$processDbInfo_db_info['contentField'] : null;
 		if (empty($session_db_content_field)) {
 			throw new Q_Exception_WrongType(array(
 				'field' => 'session_db_content_field',
 				'type' => 'string'
 			));
 		}
-		$session_db_id_field = isset($db_info['idField']) ? $db_info['idField'] : null;
+		$session_db_id_field = isset(self::$processDbInfo_db_info['idField']) ? self::$processDbInfo_db_info['idField'] : null;
 		if (empty($session_db_id_field)) {
 			throw new Q_Exception_WrongType(array(
 				'field' => 'session_db_id_field',
 				'type' => 'string'
 			));
 		}
-		$session_db_updated_field = isset($db_info['updatedField']) ? $db_info['updatedField'] : null;
+		$session_db_updated_field = isset(self::$processDbInfo_db_info['updatedField']) ? self::$processDbInfo_db_info['updatedField'] : null;
 		if (empty($session_db_updated_field)) {
 			throw new Q_Exception_WrongType(array(
 				'field' => 'session_db_updated_field',
 				'type' => 'string'
 			));
 		}
-		$session_db_duration_field = isset($db_info['durationField']) ? $db_info['durationField'] : null;
+		$session_db_duration_field = isset(self::$processDbInfo_db_info['durationField']) ? self::$processDbInfo_db_info['durationField'] : null;
 		if (empty($session_db_duration_field)) {
 			throw new Q_Exception_WrongType(array(
 				'field' => 'session_db_duration_field',
 				'type' => 'string'
 			));
 		}
-		$session_db_platform_field = isset($db_info['platformField']) ? $db_info['platformField'] : null;
-		$session_db_row_class = isset($db_info['rowClass']) ? $db_info['rowClass'] : null;
+		$session_db_platform_field = isset(self::$processDbInfo_db_info['platformField']) ? self::$processDbInfo_db_info['platformField'] : null;
+		$session_db_row_class = isset(self::$processDbInfo_db_info['rowClass']) ? self::$processDbInfo_db_info['rowClass'] : null;
 		if (empty($session_db_row_class)
 		or ! class_exists($session_db_row_class)) {
 			throw new Q_Exception_WrongType(array(
@@ -1285,7 +1287,7 @@ class Q_Session
 		self::$session_db_row_class = $session_db_row_class;
 		self::$session_db = Db::connect(self::$session_db_connection);
 
-		return $db_info;
+		return self::$processDbInfo_db_info;
 	}
 
 	/**

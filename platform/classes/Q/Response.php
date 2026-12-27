@@ -2274,6 +2274,9 @@ class Q_Response
 		return true;
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $output_output = null;
+
 	/**
 	 * Used to get/set output that the Q/response handler should consult.
 	 * @method output
@@ -2288,13 +2291,12 @@ class Q_Response
 	 */
 	static function output($new_output = null, $override = false)
 	{
-		static $output = null;
 		if (isset($new_output)) {
-			if (!isset($output) or $override === true) {
-				$output = $new_output;
+			if (!isset(self::$output_output) or $override === true) {
+				self::$output_output = $new_output;
 			}
 		}
-		return $output;
+		return self::$output_output;
 	}
 
 	/**
@@ -2344,6 +2346,9 @@ class Q_Response
 		return $latest;
 	}
 
+	// Per-request cache. A class property, so persistent servers can reset it.
+	protected static $code_called = false;
+
 	/**
 	 * Sets the HTTP response code via header().
 	 * This function exits if it was already called before.
@@ -2355,11 +2360,10 @@ class Q_Response
 	 */
 	static function code($code, $message = null, $httpVersion = '1.1')
 	{
-		static $called = false;
-		if ($called) {
+		if (self::$code_called) {
 			return;
 		}
-		$called = true;
+		self::$code_called = true;
 		if (!isset($message)) {
 			$text = Q_Text::get('Q/content');
 			if (!empty($text['request'][$code])) {
@@ -2901,7 +2905,20 @@ class Q_Response
 		} else {
 			$domain = $domain ? $domain : '';
 		}
-		if ($samesite and version_compare(PHP_VERSION, '7.3.0', '>=')) {
+		if (class_exists('Q_WebServer_State', false)) {
+			// Under Qbix Server, PHP runs as CLI and setcookie() sends nothing
+			$line = 'Set-Cookie: ' . $name . '=' . rawurlencode((string)$value);
+			if ($expires) {
+				$line .= '; Expires=' . gmdate('D, d M Y H:i:s', (int)$expires) . ' GMT'
+					. '; Max-Age=' . max(0, (int)$expires - time());
+			}
+			$line .= "; Path=$path";
+			if ($domain) $line .= "; Domain=$domain";
+			if ($secure) $line .= '; Secure';
+			if ($httponly) $line .= '; HttpOnly';
+			if ($samesite) $line .= "; SameSite=$samesite";
+			self::header($line, false);
+		} else if ($samesite and version_compare(PHP_VERSION, '7.3.0', '>=')) {
 			setcookie($name, $value, compact('expires', 'path', 'domain', 'secure', 'httponly', 'samesite'));
 		} else {
 			setcookie($name, $value, $expires, $path, $domain, $secure, $httponly);
