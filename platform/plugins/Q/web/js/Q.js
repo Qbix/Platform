@@ -16817,7 +16817,7 @@ Q.Dialogs = {
 
 	dialogs: [], // stack of dialogs that is currently being shown
 
-/**
+	/**
 	 * Shows the dialog and pushes it on top of internal dialog stack.
 	 * @static
 	 * @method push
