@@ -321,6 +321,10 @@ body.Q_preventScroll {
 	height: 40px;
 	vertical-align: middle;
 }
+.Q_dialog_title[data-emoji]::before {
+	content: attr(data-emoji);
+	margin-inline-end: 0.4em;
+}
 .Q_dialog_content {
 	overflow: auto;
 	-webkit-overflow-scrolling: touch;

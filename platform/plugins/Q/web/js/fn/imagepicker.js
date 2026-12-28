@@ -533,6 +533,7 @@ Q.Tool.jQuery('Q/imagepicker', function _Q_imagepicker(o) {
 							$title, $explanation
 						);
 						Q.Dialogs.push({
+							emoji: '✂️',
 							className: 'Q_dialog_imagepicker',
 							title: $croppingTitle[0],
 							content: $croppingElement[0],

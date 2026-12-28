@@ -16834,6 +16834,9 @@ Q.Dialogs = {
 	 *   Thus the default content provided by 'title' and 'content' options
 	 *   given below will be replaced after the response comes back.
 	 *	@param {String|Element} [options.title='Dialog'] initial dialog title.
+	 *  @param {String} [options.emoji] An emoji to show before the title.
+	 *   Code that opens a dialog usually sets a suitable one. Pass your own
+	 *   to override it, or an empty string to show none.
 	 *	@param {String|Element} [options.content] initial dialog content.
 	 *   If the url is not supplied, then this remains the HTML content of the dialog.
 	 *   For example you can show the image of a throbber while the url is loading.
@@ -16905,6 +16908,7 @@ Q.Dialogs = {
 		}
 		// only the content can be deferred, the title is always known by now
 		_fill(h2, o.title);
+		_setEmoji(h2, o.emoji);
 		dialog.style.display = 'none';
 		(o.appendTo || document.body).append(dialog);
 		_wrapEvents();
@@ -16959,6 +16963,21 @@ Q.Dialogs = {
 				$(element).html(content);
 			} else {
 				$(element).empty().append(content);
+			}
+		}
+
+		// The emoji is shown by CSS from an attribute, so it stays in place
+		// when the title is replaced later, for example by a loaded url.
+		function _setEmoji(element, emoji) {
+			if (!element) {
+				return;
+			}
+			// don't add one to a title that already starts with an emoji
+			var text = (element.textContent || '').trim();
+			if (emoji && !/^\p{Extended_Pictographic}/u.test(text)) {
+				element.setAttribute('data-emoji', emoji);
+			} else {
+				element.removeAttribute('data-emoji');
 			}
 		}
 
@@ -17226,6 +17245,7 @@ Q.alert = function(message, options) {
 		options.title = Q.alert.options.title;
 	}
 	return Q.Dialogs.push(Q.extend({
+		emoji: options.emoji || '🔔',
 		'title': options.title,
 		'content': '<div class="Q_messagebox Q_big_prompt"><p>' + message + '</p></div>',
 		'className': 'Q_alert' + (options.className ? ' ' + options.className : ''),
@@ -17265,6 +17285,7 @@ Q.confirm = function(message, callback, options) {
 	var o = Q.extend({}, Q.confirm.options, options);
 	var buttonClicked = false;
 	var dialog = Q.Dialogs.push(Q.extend({
+		emoji: o.emoji || '❓',
 		'title': o.title,
 		'content': $('<div class="Q_messagebox Q_big_prompt" />').append(
 			$('<p />').html(message),
@@ -17353,6 +17374,7 @@ Q.prompt = function(message, callback, options) {
 
 	options.className = 'Q_prompt' + (o.className ? ' ' + o.className : '');
 	var dialog = Q.Dialogs.push(Q.extend({
+		emoji: o.emoji || '✏️',
 		'title': o.title,
 		'content': $('<div class="Q_messagebox Q_big_prompt" />').append(
 			$('<p />').html(message),
@@ -18788,6 +18810,7 @@ Q.Camera = {
 				Q.addStylesheet('{{Q}}/js/qrcode/html5-qrcode.css', {slotName: "Q"});
 				Q.addScript('{{Q}}/js/qrcode/html5-qrcode.min.js', function () {
 					Q.Dialogs.push({
+						emoji: options.dialog.emoji || '📷',
 						title: options.dialog.title,
 						className: "Q_scanning",
 						content: "",
