@@ -1,0 +1,85 @@
+.Q_clickable {
+	cursor: pointer;
+	-webkit-tap-highlight-color: transparent;
+	touch-action: manipulation;
+	transform-origin: var(--q-clickable-origin-x, 50%) var(--q-clickable-origin-y, 50%);
+	transition:
+		transform var(--q-clickable-press-duration, 100ms) var(--q-clickable-press-ease, linear),
+		opacity var(--q-clickable-press-duration, 100ms) var(--q-clickable-press-ease, linear);
+}
+
+.Q_clickable[data-clickable-selectable="false"] {
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.Q_clickable[data-clickable-callout="false"] {
+	-webkit-touch-callout: none;
+}
+
+.Q_clickable[data-clickable="pressed"] {
+	transform: scale(var(--q-clickable-press-size, 0.85));
+	opacity: var(--q-clickable-press-opacity, 1);
+}
+
+.Q_clickable[data-clickable="released"] {
+	transition: none;
+	animation: q-clickable-release
+		calc(var(--q-clickable-release-duration, 75ms) + var(--q-clickable-snapback-duration, 75ms))
+		var(--q-clickable-release-ease, ease-in-out)
+		forwards;
+}
+
+.Q_clickable[data-clickable="cancel"] {
+	transform: scale(1);
+	opacity: 1;
+	transition:
+		transform var(--q-clickable-release-duration, 75ms) var(--q-clickable-release-ease, ease),
+		opacity var(--q-clickable-release-duration, 75ms) var(--q-clickable-release-ease, ease);
+}
+
+@keyframes q-clickable-release {
+	0% {
+		transform: scale(var(--q-clickable-press-size, 0.85));
+		opacity: var(--q-clickable-press-opacity, 1);
+	}
+	50% {
+		transform: scale(var(--q-clickable-release-size, 1.3));
+		opacity: var(--q-clickable-release-opacity, 0.5);
+	}
+	100% {
+		transform: scale(1);
+		opacity: 1;
+	}
+}
+
+.Q_clickable[data-clickable-shadow]::after {
+	content: "";
+	position: absolute;
+	left: 50%;
+	top: calc(100% - (1 - var(--q-clickable-shadow-dip, 0.25)) * 50%);
+	width: calc(100% * var(--q-clickable-shadow-stretch, 1.5));
+	height: 50%;
+	transform: translateX(-50%);
+	background: var(--q-clickable-shadow-src, none) center / 100% 100% no-repeat;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity var(--q-clickable-press-duration, 100ms) linear;
+	z-index: -1;
+}
+
+.Q_notTouchscreen .Q_clickable[data-clickable-shadow]:hover::after,
+.Q_notTouchscreen .Q_clickable[data-clickable-shadow].Q_hover::after,
+.Q_clickable[data-clickable-shadow][data-clickable="pressed"]::after {
+	opacity: var(--q-clickable-shadow-opacity, 0.5);
+}
+
+img.Q_clickable[data-clickable-shadow]::after {
+	content: none;
+}
+
+.Q_notTouchscreen img.Q_clickable[data-clickable-shadow]:hover,
+.Q_notTouchscreen img.Q_clickable[data-clickable-shadow].Q_hover,
+img.Q_clickable[data-clickable-shadow][data-clickable="pressed"] {
+	filter: drop-shadow(0 4px 6px rgba(0, 0, 0, var(--q-clickable-shadow-opacity, 0.5)));
+}
