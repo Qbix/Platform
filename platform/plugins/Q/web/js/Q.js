@@ -14181,7 +14181,7 @@ Q.Socket.isConnected = function _Q_Socket_isConnected(ns, url) {
  * @param {Function} [options.earlyCallback] Receives Q.Socket as soon as it's constructed
  */
 Q.Socket.connect = function _Q_Socket_connect(ns, url, callback, options) {
-	if (url === undefined) {
+	if (url == undefined) {
 		url = Q.nodeUrl(); // generic node URL by default
 	}
 	if (!url) {
