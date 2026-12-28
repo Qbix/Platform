@@ -79,15 +79,6 @@ var MyApp = (function (Q, $) {
 	});
 	Q.Pointer.startBlurringOnTouch();
 	
-	// set some options
-	if (Q.info.isTouchscreen) {
-		Q.Tool.jQuery.options("Q/clickable", {
-			press: { size: 1.5 },
-			release: { size: 3 },
-			shadow: null
-		});
-	}
-	
 	Q.extend(Q.Tool.jQuery.loadAtStart, [
 		'Q/clickfocus', 
 		'Q/contextual', 
