@@ -568,6 +568,18 @@ class Db_Sqlite implements Db_Interface
 
 		$colList = implode(', ', array_map(function($c) { return '"' . $c . '"'; }, $columns));
 
+		$primaryKey = array();
+		if (!empty($options['onDuplicateKeyUpdate'])) {
+			$info = $this->pdo->query("PRAGMA table_info(\"$table\")")->fetchAll(PDO::FETCH_ASSOC);
+			foreach ($info as $column) {
+				if ($column['pk'] > 0) {
+					$primaryKey[$column['pk']] = '"' . $column['name'] . '"';
+				}
+			}
+			ksort($primaryKey);
+		}
+		$primaryKey = implode(', ', $primaryKey);
+
 		// Each row may have Db_Expression values that need inlining,
 		// so build per-row SQL when expressions are present.
 		$count = 0;
@@ -585,6 +597,24 @@ class Db_Sqlite implements Db_Interface
 			}
 			$valStr = implode(', ', $placeholders);
 			$sql = "INSERT OR REPLACE INTO \"$table\" ($colList) VALUES ($valStr)";
+			if (!empty($options['onDuplicateKeyUpdate']) and $primaryKey) {
+				// Change only the listed columns of an existing row, as MySQL does.
+				// OR REPLACE would wipe the columns that weren't given.
+				$updates = array();
+				foreach ($options['onDuplicateKeyUpdate'] as $col => $v) {
+					if ($v instanceof Db_Expression) {
+						$v = preg_replace('/VALUES\s*\(\s*[`"]?(\w+)[`"]?\s*\)/i', 'excluded."$1"', (string)$v);
+						$updates[] = "\"$col\" = $v";
+					} else if ($v === Db_Query_Sqlite::DONT_CHANGE()) {
+						$updates[] = "\"$col\" = \"$col\"";
+					} else {
+						$updates[] = "\"$col\" = ?";
+						$values[] = $v;
+					}
+				}
+				$sql = "INSERT INTO \"$table\" ($colList) VALUES ($valStr)"
+					. " ON CONFLICT ($primaryKey) DO UPDATE SET " . implode(', ', $updates);
+			}
 			$stmt = $this->pdo->prepare($sql);
 			$stmt->execute($values);
 			$count++;

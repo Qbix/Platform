@@ -413,6 +413,8 @@ body.Q_preventScroll {
 
 .Q_buttons { text-align: center; }
 .Q_buttons * { vertical-align: middle; }
+/* a button on its own at the bottom of something takes its full width */
+.Q_buttons > .Q_button:only-of-type { display: block; width: 100%; box-sizing: border-box; }
 
 .Q_button {
 	white-space: nowrap;
