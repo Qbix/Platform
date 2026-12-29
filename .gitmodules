@@ -85,3 +85,9 @@
 [submodule "platform/plugins/Games"]
 	path = platform/plugins/Games
 	url = https://github.com/Qbix/Games
+[submodule "plugins/Communications"]
+	path = plugins/Communications
+	url = https://github.com/Qbix/Communications.git
+[submodule "platform/plugins/Communications"]
+	path = platform/plugins/Communications
+	url = https://github.com/Qbix/Communications.git
