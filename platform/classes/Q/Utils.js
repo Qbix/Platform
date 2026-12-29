@@ -549,8 +549,12 @@ Utils.sendToPHP = function(path, data, options) {
     if (/^https?:\/\//i.test(path)) {
         url = path;
     } else {
-        var baseUrl = Q.Config.expect(['Q', 'web', 'appRootUrl']);
-        url = baseUrl + '/action.php/' + path;
+        // Q/internal/phpUrl, when set, is where this machine's own PHP answers
+        // (for example http://127.0.0.1:8602). Internal requests then stay on
+        // the machine instead of leaving through the public address.
+        var baseUrl = Q.Config.get(['Q', 'internal', 'phpUrl'], null)
+            || Q.Config.expect(['Q', 'web', 'appRootUrl']);
+        url = baseUrl.replace(/\/+$/, '') + '/action.php/' + path;
     }
 
     // Callers may override this by passing options.slotNames.
