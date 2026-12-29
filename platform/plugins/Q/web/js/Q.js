@@ -17515,7 +17515,18 @@ Q.Intl = {
  * @class Q.Speech
  */
 Q.Speech = Q.Speech || {};
-Q.Speech.Recognition = Q.Speech.Recognition || {};
+/**
+ * Media's phone and the AI plugin call Q.Speech.Recognition(callback) before
+ * using the methods below. Those load themselves on their first call, so
+ * there is nothing to wait for: run the callback. Without this the call threw
+ * "Q.Speech.Recognition is not a function" and the phone did nothing.
+ * @method Recognition
+ * @static
+ * @param {Function} [callback]
+ */
+Q.Speech.Recognition = Q.Speech.Recognition || function _Q_Speech_Recognition(callback) {
+	Q.handle(callback, Q.Speech.Recognition);
+};
 
 // Shared events
 Q.Speech.Recognition.onStart       = new Q.Event();
