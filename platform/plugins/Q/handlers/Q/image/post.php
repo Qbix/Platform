@@ -34,6 +34,10 @@ function Q_image_post($params = null)
 		$params['icon'] = $_REQUEST['icon'];
 		$params['save'] = $_REQUEST['save'];
 	}
+	// only server code may skip the check of where files can be written
+	if (isset($params['icon']) and is_array($params['icon'])) {
+		unset($params['icon']['skipAccess']);
+	}
 
 	$data = Q_Image::postNewImage($params);
 	return Q_Response::setSlot('data', $data);
