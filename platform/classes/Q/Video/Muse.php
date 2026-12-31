@@ -57,7 +57,6 @@ class Q_Video_Muse extends Q_Video {
 		curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
 		curl_setopt($ch, CURLOPT_FOLLOWLOCATION, 1);
 		curl_setopt($ch, CURLOPT_AUTOREFERER, 1);
-		curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0);
 		$result = Q::json_decode(curl_exec($ch), true);
 		curl_close($ch);
 
@@ -90,7 +89,6 @@ class Q_Video_Muse extends Q_Video {
 		curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
 		curl_setopt($ch, CURLOPT_FOLLOWLOCATION, 1);
 		curl_setopt($ch, CURLOPT_AUTOREFERER, 1);
-		curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0);
 		curl_exec($ch);
 		curl_close($ch);
 	}
@@ -117,7 +115,6 @@ class Q_Video_Muse extends Q_Video {
 		curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
 		curl_setopt($ch, CURLOPT_FOLLOWLOCATION, 1);
 		curl_setopt($ch, CURLOPT_AUTOREFERER, 1);
-		curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, 0);
 
 		try {
 			$result = Q::json_decode(curl_exec($ch), true);
