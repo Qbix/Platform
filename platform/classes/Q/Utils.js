@@ -92,7 +92,12 @@ function ksort(obj) {
 	keys.sort();
 	for (i=0; i<keys.length; i++) {
 		var value = obj[keys[i]];
-		sorted[keys[i]] = Q.isPlainObject(value) ? ksort(value) : value;
+		// Arrays are sorted too, as PHP's Q_Utils::ksort does. Left as they
+		// were, the objects inside an array kept their insertion order here
+		// while PHP sorted them, so the two sides signed different strings
+		// and PHP rejected any internal request carrying a list of objects.
+		sorted[keys[i]] = (Q.isPlainObject(value) || Array.isArray(value))
+			? ksort(value) : value;
 	}
 	return sorted;
 }
