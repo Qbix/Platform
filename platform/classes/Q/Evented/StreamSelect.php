@@ -148,12 +148,21 @@ class Q_Evented_StreamSelect extends Q_Evented_Driver
 		if (function_exists('pcntl_signal_dispatch')) pcntl_signal_dispatch();
 
 		// 4. Stream select
+		// Skip (and drop) any reader/writer whose stream has been closed since it
+		// was registered. In PHP 8 passing a closed resource to stream_select()
+		// throws a TypeError that @ does not suppress, which would take down the
+		// whole event loop — exactly what happens while a page pulls many assets
+		// (e.g. the sandboxed editor) and one connection closes mid-flight.
 		$read = $write = array();
 		foreach ($this->readers as $id => $e) {
-			if (empty($this->disabled[$id])) $read[] = $e[0];
+			if (!empty($this->disabled[$id])) continue;
+			if (!is_resource($e[0])) { unset($this->readers[$id]); continue; }
+			$read[] = $e[0];
 		}
 		foreach ($this->writers as $id => $e) {
-			if (empty($this->disabled[$id])) $write[] = $e[0];
+			if (!empty($this->disabled[$id])) continue;
+			if (!is_resource($e[0])) { unset($this->writers[$id]); continue; }
+			$write[] = $e[0];
 		}
 
 		if (empty($read) && empty($write)) {
