@@ -90,14 +90,16 @@
 	display: block;
 	height: var(--Q-coverflow-cover-size);
 
-	/* Reflection: strongest right at the fold, then a sharp fade so it's already
-	   fully transparent well before the bottom of the mirror. The falloff reaches
-	   0 ~30% sooner than a gentle mirror so the reflection is a hint, not a slab. */
-	-webkit-box-reflect: below 0
+	/* Reflection: a visible mirror that's strongest at the fold (against the
+	   cover) and fades out downward. The box-reflect mask lives in the
+	   reflection's own box, so the OPAQUE end must be at the bottom of the
+	   gradient — the edge touching the cover — matching the canonical cover-flow
+	   (transparent -> opaque), otherwise the fade runs the wrong way. */
+	-webkit-box-reflect: below 1px
 		linear-gradient(to bottom,
-			rgba(0, 0, 0, 0.4),
-			rgba(0, 0, 0, 0.05) 1.5%,
-			rgba(0, 0, 0, 0) 3.5%);
+			rgba(0, 0, 0, 0) 42%,
+			rgba(0, 0, 0, 0.22) 76%,
+			rgba(0, 0, 0, 0.5));
 }
 
 /* ---------------- Layout ---------------- */
@@ -107,7 +109,14 @@
 	min-height: calc(var(--Q-coverflow-cover-size) * 2.5);
 	width: 100%;
 	margin: 0 auto;
-	padding-block: calc(var(--Q-coverflow-cover-size) / 3 * 2);
+	/* Center the covers in the band between the pagination dots (above) and the
+	   caption (below). The top pad is half a cover; the bottom pad matches it but
+	   never drops below a floor, because the caption is a fixed-height pill — on
+	   small (mobile) covers a purely proportional pad is thinner than the caption
+	   and the two collide. The floor reserves clear room for the caption so the
+	   covers stay centered with balanced space above and below. */
+	padding-top: calc(var(--Q-coverflow-cover-size) / 2);
+	padding-bottom: max(calc(var(--Q-coverflow-cover-size) / 2), 44px);
 	position: relative;
 	max-width: 90vw;
 }

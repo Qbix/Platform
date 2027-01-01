@@ -114,6 +114,11 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 	}
 	tool._caption = caption;
 
+	// Size the center cover from coverSize / coverSizeRatio, and keep it in step
+	// as the container resizes (e.g. mobile rotation changing the vh max-height).
+	tool._applyCoverSize();
+	Q.onLayout(tool.element).set(function () { tool._applyCoverSize(); }, tool);
+
 		// Capturing phase (true) ensures this runs before any child's listener
 	tool.element.addEventListener("click", (event) => {
 		let el = document.elementFromPoint(event.clientX, event.clientY);
@@ -277,6 +282,16 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 	dragScrollOnlyOnTouchscreens: false,
 	scrollOnMouseMove: 0,
 	scrollerOnMouseMove: false,
+	// Center-cover sizing. Both default to falsy so the CSS variable
+	// (--Q-coverflow-cover-size, with its responsive breakpoints) governs size
+	// unless a caller opts in. coverSize is an explicit length ('5rem', 120, or
+	// '120px'); it wins when set. coverSizeRatio instead sizes the center cover
+	// to a fraction of the container's own height, so a smaller ratio fits more
+	// covers in the same space and makes the whole strip shorter — pass a number
+	// (e.g. 0.4) or true for the default ratio. Captions are width-fit (Q/textfill)
+	// and keep their size regardless. CSS can still override the variable.
+	coverSize: null,
+	coverSizeRatio: null,
 	onInvoke: new Q.Event()
 },
 {
@@ -320,6 +335,41 @@ Q.Tool.define("Q/coverflow", function _Q_coverflow(options) {
 		tool._buildCovers();
 		if (tool._updateCovers) tool._updateCovers();
 		if (tool._updateCaption) tool._updateCaption();
+	},
+
+	/**
+	 * Sets the --Q-coverflow-cover-size CSS variable from state.coverSize or
+	 * state.coverSizeRatio. Re-run on layout so ratio sizing follows the
+	 * container (keyed off its explicit max-height, which is viewport-driven and
+	 * independent of the strip's own content height — so there is no feedback
+	 * loop). With neither option set, the stylesheet's responsive value governs.
+	 * @method _applyCoverSize
+	 */
+	_applyCoverSize: function () {
+		var tool = this, state = tool.state, el = tool.element;
+		if (state.coverSize != null && state.coverSize !== false && state.coverSize !== '') {
+			el.style.setProperty('--Q-coverflow-cover-size',
+				typeof state.coverSize === 'number'
+					? state.coverSize + 'px' : state.coverSize);
+			return;
+		}
+		if (state.coverSizeRatio) {
+			var ratio = state.coverSizeRatio === true
+				? 0.4 : parseFloat(state.coverSizeRatio);
+			if (!(ratio > 0)) { return; }
+			// Container's own height: its explicit max-height (px/vh resolves to
+			// px here) — the element's own first, then its parent's. Content-
+			// derived height is deliberately NOT used, so the strip can't shrink
+			// itself on each relayout.
+			var limit = parseFloat(getComputedStyle(el).maxHeight);
+			if (!(limit > 0) && el.parentElement) {
+				limit = parseFloat(getComputedStyle(el.parentElement).maxHeight);
+			}
+			if (limit > 0) {
+				el.style.setProperty('--Q-coverflow-cover-size',
+					Math.round(ratio * limit) + 'px');
+			}
+		}
 	},
 
 	/**
