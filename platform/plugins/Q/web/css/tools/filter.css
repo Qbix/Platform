@@ -9,9 +9,9 @@
 .Q_filter_results {
 	position: relative;
 	padding: 5px;
-	border: solid 1px #ccc;
-	background: white;
-	color: black;
+	border: solid 1px var(--page-border, #ccc);
+	background: var(--surface, var(--content-bg-color, #fff));
+	color: var(--content-fg-color, #000);
 	font-weight: normal;
 	font-style: normal;
 	cursor: pointer;
@@ -72,7 +72,8 @@
 }
 
 .Q_filter_tool .Q_filter_results table {
-	width: 100%; background: #fff;
+	width: 100%;
+	background: transparent;
 }
 
 .Q_filter_tool .Q_filter_results table td {
@@ -80,9 +81,21 @@
 }
 
 .Q_filter_tool .Q_filter_results tr:hover {
-	background: #ccc; cursor: pointer;
+	background: var(--surface-muted, #ccc);
+	cursor: pointer;
 }
 
 .Q_filter_hide {
 	display: none !important;
+}
+
+@media (prefers-color-scheme: dark) {
+	.Q_filter_results {
+		border-color: var(--page-border, #38383a);
+		background: var(--surface, var(--content-bg-color, #1c1c1e));
+		color: var(--content-fg-color, #fff);
+	}
+	.Q_filter_tool .Q_filter_results tr:hover {
+		background: var(--surface-muted, #3a3a3c);
+	}
 }
